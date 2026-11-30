@@ -168,6 +168,13 @@
                           "content": {
                             "mod": "learn"
                           }
+                        },
+                        {
+                          "id": "decisions",
+                          "type": "block",
+                          "content": {
+                            "mod": "decisions"
+                          }
                         }
                       ],
                       "active": "files"

@@ -1,0 +1,223 @@
+// Decisions: every decision an agent needs from Alex, in one table (# | Decision | Context |
+// Suggestion), grouped by ticket. Agents add rows with `hx decide add`; an answer here runs
+// `hx decide answer`, which saves it and sends it to the agent that acts on it.
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { exec, home, appHome, theme, watchFolder, readTextFile, setShared, checking, props, run, settings } from "herdr";
+import { fold, groups, undelivered } from "./store.js";
+
+const WIDE = 720; // below this the four columns stack as a card
+const FILTERS = [["open", "Open"], ["answered", "Answered"], ["withdrawn", "Withdrawn"], ["all", "All"]];
+const SAMPLE = [
+  '{"ev":"add","id":"D-1","at":"2026-11-30T10:00:00Z","ticket":"RIPPLE-1","asker":{"name":"Pikachu - api","terminal":"t9"},"owner":"asker","decision":"Rebase or merge?","context":"The branch is 40 commits behind.","options":["Rebase","Merge"],"suggestion":{"answer":"Rebase","reason":"linear history"},"command":"git push --force-with-lease"}',
+  '{"ev":"add","id":"D-2","at":"2026-11-30T10:01:00Z","ticket":"RIPPLE-1","asker":{"name":"Pikachu - api","terminal":"t9"},"owner":"asker","decision":"Ship it?","context":"CI is green.","options":[],"suggestion":{"answer":"Yes","reason":""}}',
+  '{"ev":"answer","id":"D-2","at":"2026-11-30T10:02:00Z","answer":"Yes","by":"Alex"}',
+  '{"ev":"delivery","id":"D-2","at":"2026-11-30T10:02:01Z","to":"t9","ok":false,"error":"blocked"}',
+  '{"ev":"link","id":"D-1","to":"D-2","at":"2026-11-30T10:03:00Z"}',
+].join("\n");
+
+function age(iso) {
+  const mins = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
+  return mins < 60 ? `${mins}m ago` : mins < 1440 ? `${Math.floor(mins / 60)}h ago` : `${Math.floor(mins / 1440)}d ago`;
+}
+
+export default class Decisions extends View {
+  init(_props, cx) {
+    // props.store: another store file (tests). The default is the one `hx decide` writes.
+    this.store = props()?.store ?? `${home()}/.claude/decisions/decisions.jsonl`;
+    this.records = [];
+    this.filter = "open";
+    this.typing = null; // id of the row whose free-text box is open
+    this.busy = null;   // id of the row whose answer is being sent
+    this.copied = null;
+    this.error = "";
+    this.text = InputState.new({ placeholder: "Your answer, then Enter" });
+    this.text.on("submit", (_e, cx) => { if (this.typing) this.answer(this.typing, this.text.value(), cx); });
+    if (checking()) { this.records = fold(SAMPLE); this.typing = "D-1"; return; }
+    cx.spawn(async (cx) => {
+      const dir = this.store.replace(/[\\/][^\\/]*$/, "");
+      // The folder must exist before it can be watched.
+      await exec("node", ["-e", "require('fs').mkdirSync(process.argv[1],{recursive:true})", dir]).catch(() => null);
+      for (;;) {
+        await this.load();
+        cx.notify();
+        // A rejected watch would spin; the ↻ button still reloads.
+        if ((await watchFolder(dir).catch(() => null)) === null) return;
+      }
+    });
+  }
+
+  async load() {
+    try {
+      this.records = fold(await readTextFile(this.store) ?? "");
+      if (!props()?.store) setShared("decisions.open", this.records.filter((r) => r.status === "open").length);
+    } catch (e) { this.error = String(e); }
+  }
+
+  hx(args) {
+    const extra = props()?.store ? ["--store", this.store] : [];
+    return exec("node", [`${appHome()}/hx/hx.mjs`, "decide", ...args, ...extra], { timeout: 150000 });
+  }
+
+  // `hx decide answer` saves the answer first and then delivers it, so a failed delivery
+  // shows on the row (with Retry) and is never a lost answer.
+  act(id, args, cx) {
+    if (this.busy) return;
+    this.busy = id; this.error = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await this.hx(args).catch((e) => ({ code: 1, stderr: String(e) }));
+      if (r.code !== 0) this.error = (r.stderr || r.stdout || `${id}: failed`).trim().replace(/^hx: /, "");
+      else if (this.typing === id) { this.typing = null; this.text.set_value(""); }
+      await this.load();
+      this.busy = null;
+      cx.notify();
+    });
+  }
+
+  answer(id, text, cx) {
+    const answer = String(text ?? "").trim();
+    if (!answer) { this.error = `${id}: write an answer first.`; cx.notify(); return; }
+    this.act(id, ["answer", id, answer], cx);
+  }
+
+  shown() {
+    return this.records.filter((r) => this.filter === "all" || r.status === this.filter || (this.filter === "open" && undelivered(r)));
+  }
+
+  button(t, id, label, onClick, { primary = false, disabled = false } = {}) {
+    return div().id(id).px(8).h(24).flex().flex_none().items_center().rounded(6).text_size(12).border(1)
+      .max_w_full().overflow_hidden()
+      .border_color(primary ? t.solid : t.border).bg(primary ? t.solid : t.surface)
+      .text_color(primary ? t.solid_foreground : t.foreground)
+      .when(disabled, (el) => el.opacity(0.5))
+      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.8)).on_click((_e, cx) => onClick(cx)))
+      .child(div().truncate().child(label));
+  }
+
+  tag(t, text, color) {
+    return div().px(6).py(1).rounded(4).flex_none().text_size(10.5).bg(t.raised).text_color(color ?? t.muted).child(text);
+  }
+
+  label(t, text) {
+    return div().text_size(10.5).font_semibold().text_color(t.dim).child(text.toUpperCase());
+  }
+
+  // What the Suggestion column holds: the suggestion, then every way to answer.
+  suggestion(t, r) {
+    const s = r.suggestion, open = r.status === "open", busy = this.busy === r.id, off = Boolean(this.busy);
+    const col = v_flex().gap(6).min_w(0)
+      .child(div().text_size(12.5).text_color(t.foreground).child(s?.answer ?? "No suggestion"))
+      .when(Boolean(s?.reason), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(s.reason)));
+    if (open) {
+      col.child(h_flex().gap(4).flex_wrap().min_w(0)
+        .when(Boolean(s?.answer), (el) => el.child(this.button(t, `take-${r.id}`, busy ? "Sending…" : "Take suggestion", (cx) => this.answer(r.id, s.answer, cx), { primary: true, disabled: off })))
+        .children(r.options.map((o, i) => this.button(t, `opt-${r.id}-${i}`, o, (cx) => this.answer(r.id, o, cx), { disabled: off })))
+        .child(this.button(t, `other-${r.id}`, this.typing === r.id ? "Cancel" : "Other…", (cx) => {
+          this.typing = this.typing === r.id ? null : r.id;
+          this.text.set_value("");
+          if (this.typing) this.text.focus();
+          cx.notify();
+        }, { disabled: off })));
+      if (this.typing === r.id) {
+        col.child(h_flex().gap(4).items_center()
+          .child(div().flex_1().min_w(0).h(26).px(6).flex().items_center().rounded(6).border(1).border_color(t.input).bg(t.background)
+            .child(Input.new(this.text).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
+          .child(this.button(t, `send-${r.id}`, "Answer", (cx) => this.answer(r.id, this.text.value(), cx), { primary: true, disabled: off })));
+      }
+    } else if (r.status === "answered") {
+      col.child(v_flex().gap(2)
+        .child(this.label(t, `${r.answered_by ?? "Alex"} answered · ${age(r.answered_at)}`))
+        .child(div().text_size(12.5).text_color(t.done).child(r.answer)));
+      const d = r.delivery;
+      if (d?.ok) col.child(div().text_size(11).text_color(t.dim).child(`Sent to ${d.name ?? d.to}${d.fallback ? ` (${d.fallback})` : ""}`));
+      else col.child(h_flex().gap(6).items_center().flex_wrap()
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.blocked).child(d ? `Not delivered: ${d.error}` : "Not delivered yet"))
+        .child(this.button(t, `retry-${r.id}`, busy ? "Sending…" : "Retry", (cx) => this.act(r.id, ["deliver", r.id], cx), { disabled: off })));
+    } else {
+      col.child(v_flex().gap(2)
+        .child(this.label(t, `Withdrawn · ${age(r.answered_at)}`))
+        .child(div().text_size(12.5).text_color(t.muted).child(r.withdrawn_reason || "No reason given")));
+    }
+    if (r.command) {
+      col.child(h_flex().gap(4).items_center()
+        .child(div().flex_1().min_w(0).px(6).py(3).rounded(4).bg(t.background).border(1).border_color(t.border)
+          .font_family(settings().font_family).text_size(11.5).text_color(t.foreground).child(r.command))
+        .child(this.button(t, `copy-${r.id}`, this.copied === r.id ? "Copied" : "Copy", (cx) => {
+          cx.write_to_clipboard(r.command);
+          this.copied = r.id;
+          cx.notify();
+        })));
+    }
+    return col;
+  }
+
+  meta(t, r) {
+    return h_flex().gap(4).flex_wrap().items_center()
+      .child(div().text_size(10.5).text_color(t.dim).child(`${r.asker?.name ?? "unknown"} · ${age(r.created_at)}${r.owner === "manager" ? " · answer goes to the manager" : ""}`))
+      .children(r.links.map((id) => this.tag(t, `↔ ${id}`)));
+  }
+
+  row(t, r, wide) {
+    const number = div().flex_none().w(40).text_size(12).font_semibold().text_color(r.status === "open" ? t.accent : t.dim).child(r.id);
+    const decision = v_flex().gap(4).min_w(0)
+      .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(r.decision))
+      .child(this.meta(t, r));
+    const context = div().min_w(0).text_size(12.5).text_color(t.foreground).child(r.context);
+    const base = div().id(`row-${r.id}`).w_full().p(8).rounded(8).bg(t.surface).border(1)
+      .border_color(undelivered(r) ? t.blocked : t.border);
+    if (wide) {
+      return base.flex().flex_row().gap(10).items_start()
+        .child(number)
+        .child(div().flex_basis(0).flex_grow(3).min_w(0).child(decision))
+        .child(div().flex_basis(0).flex_grow(5).min_w(0).child(context))
+        .child(div().flex_basis(0).flex_grow(4).min_w(0).child(this.suggestion(t, r)));
+    }
+    return base.flex().flex_col().gap(8)
+      .child(h_flex().gap(6).items_start().child(number).child(div().flex_1().min_w(0).child(decision)))
+      .child(v_flex().gap(2).child(this.label(t, "Context")).child(context))
+      .child(v_flex().gap(2).child(this.label(t, "Suggestion")).child(this.suggestion(t, r)));
+  }
+
+  columns(t) {
+    const head = (text, grow) => div().flex_basis(0).flex_grow(grow).min_w(0).child(this.label(t, text));
+    return h_flex().px(16).pb(4).gap(10)
+      .child(div().flex_none().w(40).child(this.label(t, "#")))
+      .child(head("Decision", 3)).child(head("Context", 5)).child(head("Suggestion", 4));
+  }
+
+  render() {
+    const t = theme();
+    const wide = (this.width ?? 0) >= WIDE;
+    const open = this.records.filter((r) => r.status === "open").length;
+    const count = (key) => this.records.filter((r) => key === "all" || r.status === key).length;
+    const shown = groups(this.shown());
+    return v_flex().id("decisions-root").size_full().min_h(0).bg(t.chrome)
+      .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
+      .child(h_flex().px(12).pt(10).pb(8).gap(6).items_center()
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Decisions"))
+        .child(this.tag(t, `${open} open`, open ? t.accent : t.muted))
+        .child(div().flex_1())
+        .when(!props()?.tab, (el) => el.child(div().id("as-tab").px(4).text_size(12).text_color(t.dim).hover((s) => s.text_color(t.foreground))
+          .tooltip("Open as a tab (wide table)")
+          .on_click(() => run("tab.new", { name: "Decisions", mod: "decisions", props: { ...(props() ?? {}), tab: true } })).child("⤢")))
+        .child(div().id("reload").px(4).text_color(t.dim).hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => cx.spawn(async (cx) => { await this.load(); cx.notify(); })).child("↻")))
+      .child(h_flex().px(12).pb(8).gap(4).flex_wrap().children(FILTERS.map(([key, label]) => {
+        const on = this.filter === key;
+        return div().id(`f-${key}`).px(8).h(22).flex().items_center().rounded(6).text_size(11.5)
+          .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.filter = key; cx.notify(); }).child(`${label} ${count(key)}`);
+      })))
+      .when(Boolean(this.error), (el) => el.child(div().px(12).pb(6).text_size(11.5).text_color(t.ansi1).child(this.error)))
+      .when(wide && shown.length > 0, (el) => el.child(this.columns(t)))
+      .child(v_flex().id("decisions-list").flex_1().min_h(0).px(8).pb(8).gap(10).overflow_y_scrollbar()
+        .when(shown.length === 0, (el) => el.child(div().p(12).text_size(12).text_color(t.dim)
+          .child(this.filter === "open" ? "No open decisions. Agents add them with: hx decide add" : "Nothing here.")))
+        .children(shown.map((g) => v_flex().flex_none().gap(4)
+          .child(h_flex().px(4).gap(6).items_center()
+            .child(div().text_size(12).font_semibold().text_color(t.foreground).child(g.ticket))
+            .child(div().text_size(10.5).text_color(t.dim).child(`${g.rows.length} decision${g.rows.length === 1 ? "" : "s"}`)))
+          .children(g.rows.map((r) => this.row(t, r, wide))))));
+  }
+}

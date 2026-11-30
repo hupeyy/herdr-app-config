@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { call as browserCall, ensureDaemon, CHROME_PORT } from "./browser.mjs";
 import { nameOf } from "../mods/space-panel/pokemon-names.js";
+import { decide, DECIDE_USAGE } from "./decide.mjs";
 
 const HOME = join(homedir(), ".config", "herdr-app");
 const BRIDGE = join(HOME, "data", "hx");
@@ -82,6 +83,8 @@ Past Claude threads (the threads CLI: a local full-text index of ~/.claude/proje
   hx threads update | stats            refresh the index / its size and last update
 
 New spaces and tabs open in the background (your view stays) unless --show.
+${DECIDE_USAGE}
+
 --agent defaults to "claude" when --task is given. Exit codes: 0 ok, 1 error, 2 refused.`;
 
 class Refused extends Error {}
@@ -357,6 +360,8 @@ const need = (v, what) => { if (v === undefined || v === "") throw new Error(`mi
 
 async function main(argv) {
   const { pos, opt } = parseArgs(argv);
+  // decide parses its own flags and reads herdr state only when it needs a pane.
+  if (argv[0] === "decide") return decide(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
   const [cmd, sub, ...rest] = pos;
   if (!cmd || cmd === "help" || opt.help) return print({}, null, USAGE);
   const st = state();

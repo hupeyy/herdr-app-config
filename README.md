@@ -102,6 +102,38 @@ printf '#!/bin/sh\nexec node "$HOME/.config/herdr-app/hx/hx.mjs" "$@"\n' > ~/.lo
 printf '@node "%%USERPROFILE%%\\.config\\herdr-app\\hx\\hx.mjs" %%*\r\n' > ~/.local/bin/hx.cmd
 ```
 
+### hx decide: decisions for Alex
+
+Agents do not send decision tables. They add each decision once, Alex answers it once in the
+**Decisions** panel (tab bar button with the open count; ⤢ opens it as a wide tab), and the answer
+goes to the agent that acts on it.
+
+```sh
+hx decide add --ticket RIPPLE-4710 --decision "Rebase or merge dev in?" \
+  --context "What it is, why it matters, what each option leads to, cost, how reversible." \
+  --suggestion Merge --reason "keeps the review threads" --option Rebase --option Merge
+                                   # prints D-n. --owner manager: the manager acts on the answer.
+                                   # --command "<cmd>": an exact command Alex must run (Copy button).
+                                   # --asker <target>: add it for another agent (the manager's seed).
+hx decide list --open [--ticket K] [--json]      hx decide show D-3
+hx decide answer D-3 "Merge"       # what the panel runs; saves, then sends to the owner
+hx decide deliver D-3              # send again after a failed delivery (the panel's Retry)
+hx decide withdraw D-3 --reason "PR merged"      hx decide link D-3 D-5
+hx decide edit D-3 --context "..."               # context only
+```
+
+- **Store:** `~/.claude/decisions/decisions.jsonl`, append-only, one event per line (`add`,
+  `answer`, `withdraw`, `link`, `edit`, `delivery`). The state is the fold of the events
+  (`mods/decisions/store.js`, shared by hx and the mod). Writers take `decisions.jsonl.lock`, so
+  ids (`D-n`) are never reused. `--store <file>` or `HX_DECISIONS` points at another store.
+- **Delivery:** the owner gets `Decision D-n (<ticket>): <decision> -> Alex: <answer>`. The owner is
+  the asker's pane, or the manager (`--owner manager`). When the asker's pane is gone or runs no
+  agent, the answer goes to the manager: the first agent in the `managers` dev workspace
+  (`HX_DECIDE_MANAGER` names another target). A failed send (a blocked agent) is recorded; the
+  row stays in the Open view with Retry. The answer itself is saved before any send.
+- **Views only:** grouping by ticket, links and filters never merge records. Each keeps its id
+  and answer. A decision is answered once: a second answer is refused (exit 2).
+
 ## Pokémon
 
 Each dev workspace card shows a Poké Ball and its own Pokémon, after

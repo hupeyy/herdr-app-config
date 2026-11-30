@@ -1,6 +1,19 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, knownAgents, exec, home, watchFolder, checking } from "herdr";
+import { spaces, panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, knownAgents, exec, home, watchFolder, checking, readTextFile } from "herdr";
+
+// Open decisions in the hx decide event log. A mod cannot import another mod's files, so this
+// repeats the one rule of mods/decisions/store.js it needs: added, and not answered or withdrawn.
+function openDecisions(text) {
+  const open = new Set();
+  for (const line of String(text ?? "").split("\n")) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e.ev === "add") open.add(e.id);
+    else if (e.ev === "answer" || e.ev === "withdraw") open.delete(e.id);
+  }
+  return open.size;
+}
 
 // Claude started from a shell reports itself (OSC 7501) only while it works, so its pane shows
 // the shell. The herdr-resume hook labels the terminal claude.session from start to exit.
@@ -39,6 +52,16 @@ export default class Tabs extends View {
         if (r?.code === 0) setShared("learn.open", Number(r.stdout.trim()) || 0);
         // A rejected watch (no inbox folder) would spin; stop instead.
         if ((await watchFolder(`${learn}/inbox`).catch(() => null)) === null) return;
+      }
+    });
+    // Open decisions (hx decide) for the Decisions button; the decisions pane also sets this when shown.
+    if (!checking()) cx.spawn(async (cx) => {
+      const dir = `${home()}/.claude/decisions`;
+      await exec("node", ["-e", "require('fs').mkdirSync(process.argv[1],{recursive:true})", dir]).catch(() => null);
+      for (;;) {
+        const text = await readTextFile(`${dir}/decisions.jsonl`).catch(() => null);
+        setShared("decisions.open", openDecisions(text));
+        if ((await watchFolder(dir).catch(() => null)) === null) return;
       }
     });
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
@@ -108,7 +131,7 @@ export default class Tabs extends View {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     // Jira and GitHub (both mods/tasks rails) always ride along with Files when the welcome picked it.
-    const enabled = [...(shared("workspace.panels") ?? ["files"]).filter((id) => id === "files"), "jira", "github", "learn"];
+    const enabled = [...(shared("workspace.panels") ?? ["files"]).filter((id) => id === "files"), "jira", "github", "learn", "decisions"];
     this.syncPanel(space, panel, body, enabled);
     const panelButton = (id, label, icon, color) => {
       const on = panel && !panel.hidden && body?.active === id;
@@ -135,6 +158,9 @@ export default class Tabs extends View {
       .child(panelButton("github", "GitHub", "mods/file-icons/brand/github.svg"))
       .child(panelButton("learn", "Learn", "mods/learn/learn.svg")
         .when((shared("learn.open") ?? 0) > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded(8)
-          .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(shared("learn.open"))))));
+          .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(shared("learn.open"))))))
+      .child(panelButton("decisions", "Decisions", "mods/decisions/decisions.svg")
+        .when((shared("decisions.open") ?? 0) > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded(8)
+          .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(shared("decisions.open"))))));
   }
 }

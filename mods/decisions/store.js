@@ -1,0 +1,58 @@
+// The decisions store, as pure functions: `hx decide` (Node) and the Decisions mod both fold the
+// same append-only event log (~/.claude/decisions/decisions.jsonl) into records. No imports, so it
+// loads in both runtimes.
+
+export const NO_TICKET = "No ticket";
+
+const idNumber = (id) => Number(String(id).slice(2)) || 0;
+
+// Events in file order -> records by id. An unparseable line (a write in progress) and an event
+// for an unknown id are skipped: the log is never repaired in place.
+export function fold(text) {
+  const byId = new Map();
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line.trim()) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e.ev === "add") {
+      byId.set(e.id, {
+        id: e.id, ticket: e.ticket ?? null, asker: e.asker ?? null, owner: e.owner ?? "asker",
+        decision: e.decision, context: e.context, options: e.options ?? [], suggestion: e.suggestion ?? null,
+        command: e.command ?? null, status: "open", answer: null, answered_at: null, answered_by: null,
+        withdrawn_reason: null, links: [], delivery: null, created_at: e.at,
+      });
+      continue;
+    }
+    const r = byId.get(e.id);
+    if (!r) continue;
+    if (e.ev === "answer" && r.status === "open") Object.assign(r, { status: "answered", answer: e.answer, answered_at: e.at, answered_by: e.by ?? "Alex" });
+    else if (e.ev === "withdraw" && r.status === "open") Object.assign(r, { status: "withdrawn", withdrawn_reason: e.reason ?? "", answered_at: e.at });
+    else if (e.ev === "edit") r.context = e.context;
+    else if (e.ev === "delivery") r.delivery = { to: e.to, name: e.name ?? null, ok: e.ok, error: e.error ?? null, fallback: e.fallback ?? null, at: e.at };
+    else if (e.ev === "link") {
+      const other = byId.get(e.to);
+      if (!other || other === r) continue;
+      if (!r.links.includes(other.id)) r.links.push(other.id);
+      if (!other.links.includes(r.id)) other.links.push(r.id);
+    }
+  }
+  return [...byId.values()];
+}
+
+export const nextId = (records) => `D-${records.reduce((max, r) => Math.max(max, idNumber(r.id)), 0) + 1}`;
+
+// An answer that never reached its owner still needs someone, so it counts as waiting.
+export const undelivered = (r) => r.status === "answered" && r.delivery?.ok === false;
+
+// A view only: records grouped by ticket, the group with the newest record first, rows by number.
+export function groups(records) {
+  const byTicket = new Map();
+  for (const r of records) {
+    const key = r.ticket || NO_TICKET;
+    if (!byTicket.has(key)) byTicket.set(key, []);
+    byTicket.get(key).push(r);
+  }
+  return [...byTicket.entries()]
+    .map(([ticket, rows]) => ({ ticket, rows: rows.sort((a, b) => idNumber(a.id) - idNumber(b.id)), newest: rows.reduce((m, r) => (r.created_at > m ? r.created_at : m), "") }))
+    .sort((a, b) => (a.newest < b.newest ? 1 : a.newest > b.newest ? -1 : 0));
+}
