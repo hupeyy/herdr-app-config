@@ -131,6 +131,9 @@ hx decide edit D-3 --context "..."               # context only
   agent, the answer goes to the manager: the first agent in the `managers` dev workspace
   (`HX_DECIDE_MANAGER` names another target). A failed send (a blocked agent) is recorded; the
   row stays in the Open view with Retry. The answer itself is saved before any send.
+- **Jira context:** a group whose ticket holds a Jira key (`RIPPLE-4710`) shows the ticket's summary
+  and status, and the key opens the ticket in a herdr browser tab. The panel reads Jira with the
+  jiratui credentials, at most once per key in 10 minutes, and shows the bare key when Jira fails.
 - **Views only:** grouping by ticket, links and filters never merge records. Each keeps its id
   and answer. A decision is answered once: a second answer is refused (exit 2).
 

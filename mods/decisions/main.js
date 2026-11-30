@@ -5,6 +5,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, home, appHome, theme, watchFolder, readTextFile, setShared, checking, props, run, settings } from "herdr";
 import { fold, groups, undelivered } from "./store.js";
+import { jiraKey, fetchTicket, JIRA_TTL } from "./jira.js";
 
 const WIDE = 720; // below this the four columns stack as a card
 const FILTERS = [["open", "Open"], ["answered", "Answered"], ["withdrawn", "Withdrawn"], ["all", "All"]];
@@ -32,8 +33,15 @@ export default class Decisions extends View {
     this.copied = null;
     this.error = "";
     this.text = InputState.new({ placeholder: "Your answer, then Enter" });
+    this.jira = {}; // key -> { summary, status, category, url, at } or { failed, at }
+    try { this.jira = JSON.parse(localStorage.getItem("jira") ?? "{}"); } catch {}
     this.text.on("submit", (_e, cx) => { if (this.typing) this.answer(this.typing, this.text.value(), cx); });
-    if (checking()) { this.records = fold(SAMPLE); this.typing = "D-1"; return; }
+    if (checking()) {
+      this.records = fold(SAMPLE); this.typing = "D-1";
+      this.jira = { "RIPPLE-1": { summary: "Sample ticket", status: "In Progress", category: "indeterminate", url: "https://example.invalid/browse/RIPPLE-1", at: Date.now() } };
+      return;
+    }
+    cx.timer.every(JIRA_TTL, (cx) => this.refreshJira(cx));
     cx.spawn(async (cx) => {
       const dir = this.store.replace(/[\\/][^\\/]*$/, "");
       // The folder must exist before it can be watched.
@@ -41,6 +49,7 @@ export default class Decisions extends View {
       for (;;) {
         await this.load();
         cx.notify();
+        this.refreshJira(cx);
         // A rejected watch would spin; the ↻ button still reloads.
         if ((await watchFolder(dir).catch(() => null)) === null) return;
       }
@@ -52,6 +61,45 @@ export default class Decisions extends View {
       this.records = fold(await readTextFile(this.store) ?? "");
       if (!props()?.store) setShared("decisions.open", this.records.filter((r) => r.status === "open").length);
     } catch (e) { this.error = String(e); }
+  }
+
+  // Runs beside the table and never blocks it: a group shows its bare key until Jira answers,
+  // and keeps the last good summary when a later read fails.
+  refreshJira(cx) {
+    const keys = [...new Set(this.records.map((r) => jiraKey(r.ticket)).filter(Boolean))]
+      .filter((key) => Date.now() - (this.jira[key]?.at ?? 0) >= JIRA_TTL);
+    if (!keys.length) return;
+    for (const key of keys) this.jira[key] = { ...this.jira[key], at: Date.now() };
+    cx.spawn(async (cx) => {
+      await Promise.all(keys.map(async (key) => {
+        try { this.jira[key] = { ...(await fetchTicket(key)), at: Date.now() }; }
+        catch { this.jira[key] = { ...this.jira[key], failed: true }; }
+      }));
+      try { localStorage.setItem("jira", JSON.stringify(this.jira)); } catch {}
+      cx.notify();
+    });
+  }
+
+  // A herdr browser tab; the system browser when that fails.
+  openTicket(url, cx) {
+    cx.spawn(async (cx) => {
+      const r = await exec("node", [`${appHome()}/hx/hx.mjs`, "browser", "open", url, "--show"], { timeout: 20000 }).catch(() => null);
+      if (r?.code !== 0) cx.open_url(url);
+    });
+  }
+
+  groupHead(t, g) {
+    const key = jiraKey(g.ticket), j = key ? this.jira[key] : null;
+    const count = div().flex_none().text_size(10.5).text_color(t.dim).child(`${g.rows.length} decision${g.rows.length === 1 ? "" : "s"}`);
+    const name = div().flex_none().text_size(12).font_semibold().text_color(t.foreground).child(g.ticket);
+    if (!j?.url) return h_flex().px(4).gap(6).items_center().child(name).child(count);
+    const color = j.category === "done" ? t.done : j.category === "indeterminate" ? t.working : t.muted;
+    return h_flex().px(4).gap(6).items_center().min_w(0)
+      .child(name.id(`jira-${key}`).text_color(t.accent).cursor_pointer().hover((s) => s.underline())
+        .tooltip(`Open ${j.url}`).on_click((_e, cx) => this.openTicket(j.url, cx)))
+      .child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(j.summary))
+      .when(Boolean(j.status), (el) => el.child(this.tag(t, j.status, color)))
+      .child(count);
   }
 
   hx(args) {
@@ -215,9 +263,7 @@ export default class Decisions extends View {
         .when(shown.length === 0, (el) => el.child(div().p(12).text_size(12).text_color(t.dim)
           .child(this.filter === "open" ? "No open decisions. Agents add them with: hx decide add" : "Nothing here.")))
         .children(shown.map((g) => v_flex().flex_none().gap(4)
-          .child(h_flex().px(4).gap(6).items_center()
-            .child(div().text_size(12).font_semibold().text_color(t.foreground).child(g.ticket))
-            .child(div().text_size(10.5).text_color(t.dim).child(`${g.rows.length} decision${g.rows.length === 1 ? "" : "s"}`)))
+          .child(this.groupHead(t, g))
           .children(g.rows.map((r) => this.row(t, r, wide))))));
   }
 }
