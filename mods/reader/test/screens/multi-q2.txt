@@ -1,0 +1,118 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   /private/tmp/claude-502/-Users-hupey-dev/39b9b55b-1a0a-4c24-82d4-f2558b67922c/scratchpad/proj
+
+
+❯ <hc from="t14">Call AskUserQuestion once with 3 questions. Q1 header "Sidebar", multiSelect true, question "Which sidebar sections should the Reader show by default when a session opens in a narrow
+  pane?", 4 options with long descriptions (20+ words each). Q2 header "Stacks", multiSelect true, 3 options with descriptions. Q3 header "Theme", single select, 2 options. Do nothing else.</hc>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☒ Sidebar  ☐ Stacks  ☐ Theme  ✔ Submit  →
+
+Which stacks should the Reader expand by default?
+
+❯ 1. [ ] Expanded
+         Every stack opens in its expanded state, showing all child items at once. This gives full visibility but uses more vertical space in a narrow pane.
+  2. [ ] Active only
+         Only the stack that holds the current task opens. Other stacks stay collapsed, which keeps the pane short and focused on the work in progress.
+  3. [ ] Remember last
+         Each stack returns to the state the reader left it in. The choice persists for that session, so the pane looks the same after a reload.
+  4. [ ] Type something
+     Next
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel

@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const PROJECTS = join(homedir(), ".claude", "projects");
 const STATE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "data", "reader");
-const VERSION = 8; // bump when items change shape: older state is parsed again from the start
+const VERSION = 12; // bump when items change shape: older state is parsed again from the start
 const KEEP = 400; // items kept for a Reader that opens late
 const CHUNK = 8 * 2 ** 20; // read at most this much per run, so a huge first read stays under exec's limits
 const HEAD = 6; // tool result lines shown before folding
@@ -28,20 +28,23 @@ const PR_REF = /(?<![\w./-])([A-Za-z][\w.-]*[A-Za-z0-9])#(\d+)\b/g;
 const PRS = 150; // PRs kept per chat (the sidebar shows the last 12; message text links to all)
 const GH_ORG = "ripplepoint"; // the owner of a repo named without a URL (as in mods/tasks/data.js)
 let repos = null;
-const localRepos = () => (repos ??= new Set((() => { try { return readdirSync(join(homedir(), "Desktop", "dev")); } catch { return []; } })()));
+const localRepos = () => (repos ??= new Set(["Desktop/dev", "dev"].flatMap((d) => { try { return readdirSync(join(homedir(), d)); } catch { return []; } })));
 const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 
 const [sessionId, ...flags] = process.argv.slice(2);
 if (!sessionId || !/^[\w-]+$/.test(sessionId)) { console.log(JSON.stringify({ error: "usage: parse.mjs <sessionId> [--full]" })); process.exit(0); }
 const full = flags.includes("--full");
 
+// The newest copy: a session resumed from another folder (or a copied ~/.claude) leaves a stale twin.
 function findTranscript(id) {
   if (!existsSync(PROJECTS)) return null;
+  let best = null, at = -1;
   for (const dir of readdirSync(PROJECTS)) {
     const p = join(PROJECTS, dir, `${id}.jsonl`);
-    if (existsSync(p)) return p;
+    const t = existsSync(p) ? statSync(p).mtimeMs : -1;
+    if (t > at) { best = p; at = t; }
   }
-  return null;
+  return best;
 }
 
 const statePath = join(STATE_DIR, `${sessionId}.json`);
@@ -57,11 +60,14 @@ const path = findTranscript(sessionId);
 if (!path) { console.log(JSON.stringify({ session: sessionId, missing: true })); process.exit(0); }
 const size = statSync(path).size;
 let reset = false;
-if (size < state.offset) { state = fresh(); reset = true; } // rewritten or truncated: start over
+if (size < state.offset || (state.path && state.path !== path)) { state = fresh(); reset = true; } // rewritten, truncated or moved: start over
+state.path = path;
 
 // ---- entries to items ----
 
 function push(item) { items.push(item); }
+// The newest user message of this run, when it carries pasted images ("[Image #1]").
+function imageMessage() { const u = items.findLast((x) => x.k === "user"); return u && /\[Image #\d+\]/.test(u.text) ? u : null; }
 const short = (s, n) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const textOf = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.filter((x) => x?.type === "text").map((x) => x.text).join("\n") : "");
 const addUnique = (list, v, max = 60) => { if (v && !list.includes(v)) { list.push(v); if (list.length > max) list.shift(); } };
@@ -155,7 +161,15 @@ function take(line) {
   if (e.type === "custom-title" && e.customTitle) state.title = e.customTitle;
   else if (e.type === "ai-title" && e.aiTitle && !state.title) state.title = e.aiTitle;
   if (e.type === "pr-link" && e.prUrl) { notePr(e.prUrl, (e.prRepository ?? "").split("/").pop(), e.prNumber); return; }
+  if (e.type === "permission-mode" && e.permissionMode) state.mode = e.permissionMode;
+  if (e.version) state.cc = e.version;
+  if (e.cwd) state.cwd = e.cwd;
+  if (e.type === "cost-state") {
+    state.cost = { usd: e.totalCostUSD ?? 0, api: e.totalAPIDuration ?? 0, wall: e.totalDuration ?? 0, added: e.totalLinesAdded ?? 0, removed: e.totalLinesRemoved ?? 0 };
+    return;
+  }
   if (e.type === "system") {
+    if (e.subtype === "local_command" && typeof e.content === "string") { localCommand(e.content, t); return; }
     if (e.subtype === "compact_boundary") push({ k: "sys", kind: "compact", t, text: `Conversation compacted · ${Math.round((e.compactMetadata?.preTokens ?? 0) / 1000)}k tokens · ${e.compactMetadata?.trigger ?? ""}` });
     else if (e.subtype === "away_summary" && e.content) push({ k: "recap", t, text: String(e.content).replace(/\s*\(disable recaps in \/config\)\s*$/, "") });
     return;
@@ -165,6 +179,18 @@ function take(line) {
   const queued = typeof e.content === "string" ? e.content : typeof e.attachment?.prompt === "string" ? e.attachment.prompt : null;
   if (queued && queued.includes("<task-notification>")) { taskDone(queued, t); return; }
   if (e.isSidechain) return; // a subagent's own steps live in its own file
+  // A message sent while Claude works is queued and handed over mid-turn. It reaches the
+  // transcript only as this attachment, never as a user message.
+  if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.commandMode === "prompt") {
+    const p = e.attachment.prompt;
+    const text = (typeof p === "string" ? p : Array.isArray(p) ? p.filter((x) => x?.type === "text").map((x) => x.text).join("\n") : "").trim();
+    if (!text) return;
+    const peer = text.match(/^<hc from="([^"]*)"(?:\s+reach=(?:'([^']*)'|"([^"]*)"))?>([\s\S]*?)<\/hc>$/);
+    if (peer) push({ k: "peer", t, from: peer[1], reach: peer[2] ?? peer[3] ?? null, text: peer[4].trim() });
+    else push({ k: "user", t, text, queued: true });
+    touch(peer ? peer[4] : text);
+    return;
+  }
   const content = e.message?.content;
   if (e.type === "assistant") {
     // The context size, as the status line shows it: everything the last turn sent the model.
@@ -179,6 +205,7 @@ function take(line) {
         touch(c.text);
         state.lastQuestion = lastQuestionOf(c.text);
       } else if (c.type === "tool_use") {
+        if (c.name === "Skill" && c.input?.skill) state.skill = { name: `/${c.input.skill}`, t };
         state.toolNames[c.id] = c.name;
         const s = toolSummary(c.name, c.input);
         if (s.file && (c.name === "Edit" || c.name === "Write" || c.name === "NotebookEdit")) addUnique(state.agg.files, s.file);
@@ -190,6 +217,17 @@ function take(line) {
       }
     }
     return;
+  }
+  // A pasted image: the message says "[Image #1]", and a meta entry beside it names the file.
+  if (e.type === "user" && e.isMeta && Array.isArray(content)) {
+    const paths = content.map((c) => c?.text?.match(/^\[Image: source: (.+)\]$/)?.[1]).filter(Boolean);
+    const last = paths.length ? imageMessage() : null;
+    if (last) last.pics = [...(last.pics ?? []), ...paths].slice(0, 8);
+  }
+  // /context writes a markdown copy of its output as a hidden message right after the command.
+  if (e.type === "user" && e.isMeta && typeof content === "string" && content.startsWith("## ")) {
+    const row = lastLocal();
+    if (row && !row.md) { row.md = content.slice(0, 12000); patched ||= !items.includes(row); }
   }
   if (e.type !== "user" || e.isMeta) return;
   if (e.isCompactSummary) { push({ k: "sys", kind: "summary", t, text: short(textOf(content), 4000) }); return; }
@@ -214,7 +252,7 @@ function take(line) {
       push({ k: "result", t, id: c.tool_use_id, err: Boolean(c.is_error), image, head: lines.slice(0, HEAD).map((l) => l.slice(0, LINE)), more: Math.max(0, lines.length - HEAD) });
       continue;
     }
-    if (c.type === "image") { push({ k: "user", t, text: "[image]" }); continue; }
+    if (c.type === "image") { if (!imageMessage()) push({ k: "user", t, text: "[image]" }); continue; }
     if (c.type !== "text" || !c.text) continue;
     let text = c.text.replace(REMINDER, "").trim();
     if (!text) continue;
@@ -224,6 +262,7 @@ function take(line) {
       const inner = paste[1].match(/^<hc from="([^"]*)"(?:\s+reach=(?:'([^']*)'|"([^"]*)"))?>([\s\S]*?)<\/hc>$/);
       if (inner) {
         push({ k: "peer", t, from: inner[1], reach: inner[2] ?? inner[3] ?? null, text: inner[4].trim(), pasted: true });
+        state.skill = null;
         touch(inner[4]);
         if (!paste[2].trim()) continue;
         text = paste[2].trim();
@@ -231,17 +270,46 @@ function take(line) {
     }
     if (text.includes("<task-notification>")) { taskDone(text, t); continue; }
     const cmd = text.match(/<command-name>\/?([^<]+)<\/command-name>/);
-    if (cmd) { push({ k: "sys", kind: "cmd", t, text: `/${cmd[1].replace(/^\//, "")}` }); continue; }
+    if (cmd) {
+      const name = `/${cmd[1].replace(/^\//, "").trim()}`;
+      const args = text.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1]?.trim() ?? "";
+      push({ k: "sys", kind: "cmd", t, text: args ? `${name} ${short(args, 400)}` : name, name, args: short(args, 400) });
+      state.skill = { name, t };
+      continue;
+    }
     if (/^<local-command|^<bash-(stdout|stderr|input)>/.test(text)) continue;
     if (/^\[Request interrupted/.test(text)) { push({ k: "sys", kind: "interrupt", t, text: "You stopped this turn" }); continue; }
     const peer = text.match(/^<hc from="([^"]*)"(?:\s+reach=(?:'([^']*)'|"([^"]*)"))?>([\s\S]*?)<\/hc>$/);
-    if (peer) { push({ k: "peer", t, from: peer[1], reach: peer[2] ?? peer[3] ?? null, text: peer[4].trim() }); touch(peer[4]); continue; }
+    if (peer) { push({ k: "peer", t, from: peer[1], reach: peer[2] ?? peer[3] ?? null, text: peer[4].trim() }); state.skill = null; touch(peer[4]); continue; }
     if (/^This session is being continued from a previous conversation/.test(text)) { push({ k: "sys", kind: "summary", t, text: short(text, 4000) }); continue; }
     push({ k: "user", t, text });
+    state.skill = null; // a new turn: the last turn's skill is over
     touch(text);
     if (state.lastQuestion) decide(t, state.lastQuestion.text, short(text, 160));
     state.lastQuestion = null;
   }
+}
+
+// A command Claude Code runs itself (/context, /model, /memory): its name, then its output as a
+// second entry, which can come much later (a dialog writes its line when it closes).
+const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+function lastLocal() {
+  const row = items.findLast((x) => x.k !== "result") ?? state.items.findLast((x) => x.k !== "result");
+  return row?.kind === "cmd" && row.local ? row : null;
+}
+function localCommand(text, t) {
+  const cmd = text.match(/<command-name>\/?([^<]+)<\/command-name>/);
+  if (cmd) {
+    const name = `/${cmd[1].trim()}`;
+    const args = short(text.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1]?.trim() ?? "", 400);
+    push({ k: "sys", kind: "cmd", t, text: args ? `${name} ${args}` : name, name, args, local: true });
+    return;
+  }
+  const out = text.match(/<local-command-(?:stdout|stderr)>([\s\S]*?)(?:<\/local-command-(?:stdout|stderr)>|$)/)?.[1];
+  const row = lastLocal();
+  if (out === undefined || !row || row.out) return;
+  row.out = out.replace(ANSI, "").trim().slice(0, 3000);
+  patched ||= !items.includes(row);
 }
 
 // One background task ended: drop it from Running and say so once (its notification can show up
@@ -266,6 +334,7 @@ function decide(t, q, a) {
 
 // ---- read the new complete lines ----
 const items = [];
+let patched = false; // a row sent in an earlier run changed: answer with the whole tail
 const fd = openSync(path, "r");
 try {
   while (state.offset < size) {
@@ -285,8 +354,10 @@ mkdirSync(STATE_DIR, { recursive: true });
 writeFileSync(statePath, JSON.stringify(state));
 console.log(JSON.stringify({
   session: sessionId, title: state.title, reset, path, model: state.model ?? null, ctx: state.ctx ?? null,
-  items: full || reset ? state.items : items,
-  replaced: full || reset,
+  items: full || reset || patched ? state.items : items,
+  replaced: full || reset || patched,
   agg: state.agg,
   waiting: { question: state.lastQuestion, ask: state.pendingAsk },
+  skill: state.skill ?? null,
+  cost: state.cost ?? null, mode: state.mode ?? null, cc: state.cc ?? null, cwd: state.cwd ?? null,
 }));

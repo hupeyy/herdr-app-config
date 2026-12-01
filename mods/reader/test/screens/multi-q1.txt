@@ -1,0 +1,120 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   /private/tmp/claude-502/-Users-hupey-dev/39b9b55b-1a0a-4c24-82d4-f2558b67922c/scratchpad/proj
+
+
+❯ <hc from="t14">Call AskUserQuestion once with 3 questions. Q1 header "Sidebar", multiSelect true, question "Which sidebar sections should the Reader show by default when a session opens in a narrow
+  pane?", 4 options with long descriptions (20+ words each). Q2 header "Stacks", multiSelect true, 3 options with descriptions. Q3 header "Theme", single select, 2 options. Do nothing else.</hc>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Sidebar  ☐ Stacks  ☐ Theme  ✔ Submit  →
+
+│ Which sidebar sections should the Reader show by default when a session opens in a narrow pane?
+
+❯ 1. [ ] Outline
+         Shows the heading tree of the open document so the reader can jump between sections. This helps most when the pane is too narrow to show the full text beside it.
+  2. [ ] Comments
+         Lists every open comment thread on the session. Readers can open a thread and reply without leaving the main text view.
+  3. [ ] Session notes
+         Shows the notes Claude wrote during the session, grouped by task. Useful for picking up work after a break or a context switch.
+  4. [ ] Files changed
+         Lists the files changed in the current session with their diff status. Readers can select a file to see its changes in the main pane.
+  5. [ ] Type something
+     Next
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  6. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel

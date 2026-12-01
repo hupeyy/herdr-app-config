@@ -1,0 +1,120 @@
+
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   /private/tmp/claude-502/-Users-hupey-dev/39b9b55b-1a0a-4c24-82d4-f2558b67922c/scratchpad/proj
+
+
+❯ <hc from="t14">Call AskUserQuestion once with 3 questions. Q1 header "Sidebar", multiSelect true, question "Which sidebar sections should the Reader show by default when a session opens in a narrow
+  pane?", 4 options with long descriptions (20+ words each). Q2 header "Stacks", multiSelect true, 3 options with descriptions. Q3 header "Theme", single select, 2 options. Do nothing else.</hc>
+
+⏺ Declined to answer Claude's questions:
+  ⎿  · Which sidebar sections should the Reader show by default when a session opens in a narrow pane? (Outline / Comments / Session notes / Files changed)
+     · Which stacks should the Reader expand by default? (Expanded / Active only / Remember last)
+     · Which theme should the Reader use by default? (Light / Dark)
+
+❯ <hc from="t14">Call AskUserQuestion once with 1 question: header "Checks", multiSelect true, question "Which checks should run before a push, given that the hook already blocks dirty diffs and CI
+  minutes cost money?", 3 short options without long descriptions. Do nothing else.</hc>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Checks  ✔ Submit  →
+
+│ Which checks should run before a push, given that the hook already blocks dirty diffs and CI minutes cost money?
+
+❯ 1. [ ] Lint
+         Fast style check.
+  2. [ ] Unit tests
+         Runs the test suite.
+  3. [ ] Type check
+         Compiles types only.
+  4. [ ] Type something
+     Submit
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

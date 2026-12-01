@@ -1,0 +1,40 @@
+ Create file
+ README.md
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   1 # proj
+   2
+   3 A small scratch project. It holds one text file, `note.txt`, which contains the word "hello".
+   4
+   5 ## Requirements
+   6
+   7 None. The project has no runtime or build tools yet.
+   8
+   9 ## Install
+  10
+  11 Nothing to install.
+  12
+  13 ## Usage
+  14
+  15 Read the note:
+  16
+  17     cat note.txt
+  18
+  19 ## Test
+  20
+  21 No tests exist yet.
+  22
+  23 ## Contributing
+  24
+  25 No contribution rules are set yet.
+  26
+  27 ## License
+  28
+  29 No license is set. Add a `LICENSE` file before sharing the project.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create README.md?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)
+   3. No
+ ↑ 1 more line
+ Esc to cancel · Tab to amend
+──────────────────────────────────────────────────────────────────────────────────────────────────────── add-readme-md ─
