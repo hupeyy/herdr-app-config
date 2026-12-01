@@ -216,9 +216,10 @@ export default class Decisions extends View {
   }
 
   meta(t, r) {
-    return h_flex().gap(4).flex_wrap().items_center()
-      .child(div().text_size(10.5).text_color(t.dim).child(`${r.asker?.name ?? "unknown"} · ${age(r.created_at)}${r.owner === "manager" ? " · answer goes to the manager" : ""}`))
-      .children(r.links.map((id) => this.tag(t, `↔ ${id}`)));
+    // A column, so the text takes the Decision column's width and wraps inside it.
+    return v_flex().gap(4).min_w(0)
+      .child(div().w_full().min_w(0).text_size(10.5).text_color(t.dim).child(`${r.asker?.name ?? "unknown"} · ${age(r.created_at)}${r.owner === "manager" ? " · answer goes to the manager" : ""}`))
+      .when(r.links.length > 0, (el) => el.child(h_flex().gap(4).flex_wrap().children(r.links.map((id) => this.tag(t, `↔ ${id}`)))));
   }
 
   row(t, r, wide) {
