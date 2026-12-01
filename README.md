@@ -117,6 +117,8 @@ hx decide add --ticket RIPPLE-4710 --decision "Rebase or merge dev in?" \
                                    # --asker <target>: add it for another agent (the manager's seed).
 hx decide list --open [--ticket K] [--json]      hx decide show D-3
 hx decide answer D-3 "Merge"       # what the panel runs; saves, then sends to the owner
+hx decide answer D-3 "explain the cost"   # asks for more: D-3 stays open as a question
+hx decide reopen D-3               # an answer that was a question after all: open again
 hx decide deliver D-3              # send again after a failed delivery (the panel's Retry)
 hx decide withdraw D-3 --reason "PR merged"      hx decide link D-3 D-5
 hx decide edit D-3 --context "..."               # context only
@@ -134,6 +136,10 @@ hx decide edit D-3 --context "..."               # context only
 - **Jira context:** a group whose ticket holds a Jira key (`RIPPLE-4710`) shows the ticket's summary
   and status, and the key opens the ticket in a herdr browser tab. The panel reads Jira with the
   jiratui credentials, at most once per key in 10 minutes, and shows the bare key when Jira fails.
+- **Questions:** an answer that asks for more ("explain ...", "what/why/how ...", ends with `?`,
+  the panel's Need more context button, or `--more`) does not close the decision. It gets status
+  `question`, goes to the asker and to the manager, and stays in the Open view. The next answer
+  decides (`--final` when the decision itself reads like a question). `show` lists every question.
 - **Views only:** grouping by ticket, links and filters never merge records. Each keeps its id
   and answer. A decision is answered once: a second answer is refused (exit 2).
 

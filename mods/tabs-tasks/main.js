@@ -3,14 +3,15 @@ import { h_flex } from "gpui-base";
 import { spaces, panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, knownAgents, exec, home, watchFolder, checking, readTextFile } from "herdr";
 
 // Open decisions in the hx decide event log. A mod cannot import another mod's files, so this
-// repeats the one rule of mods/decisions/store.js it needs: added, and not answered or withdrawn.
+// repeats the one rule of mods/decisions/store.js it needs: added, and not answered or withdrawn
+// (an answer that asks for more leaves it open).
 function openDecisions(text) {
   const open = new Set();
   for (const line of String(text ?? "").split("\n")) {
     let e;
     try { e = JSON.parse(line); } catch { continue; }
-    if (e.ev === "add") open.add(e.id);
-    else if (e.ev === "answer" || e.ev === "withdraw") open.delete(e.id);
+    if (e.ev === "add" || e.ev === "reopen") open.add(e.id);
+    else if ((e.ev === "answer" && !e.more) || e.ev === "withdraw") open.delete(e.id);
   }
   return open.size;
 }

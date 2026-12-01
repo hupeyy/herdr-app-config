@@ -5,7 +5,7 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { fold, groups, nextId, undelivered } from "../mods/decisions/store.js";
+import { fold, groups, isOpen, nextId, undelivered } from "../mods/decisions/store.js";
 
 // --store or HX_DECISIONS points at another store (tests); HX_DECIDE_MANAGER names the manager's pane.
 let storeOverride = null;
@@ -22,10 +22,14 @@ export const DECIDE_USAGE = `Decisions for Alex (one store, shown in the Decisio
                                        prints the id (D-n). The asker is your own pane unless --asker
   hx decide list [--open] [--ticket <KEY>] [--json]
   hx decide show <D-n> [--json]
-  hx decide answer <D-n> <text> [--by <name>]
+  hx decide answer <D-n> <text> [--by <name>] [--more | --final]
                                        records it, then sends it to the owner (the asker, or the
-                                       manager when the asker's pane is gone)
-  hx decide deliver <D-n>              send an answer again after a failed delivery
+                                       manager when the asker's pane is gone). A text that asks for
+                                       more ("explain ...", "why ...", ends with "?", or --more) keeps
+                                       the decision open as a question: the asker and the manager get
+                                       it, and a later answer decides. --final: it is the decision
+  hx decide reopen <D-n>               an answer that was a question after all: open again, kept as a question
+  hx decide deliver <D-n>              send an answer or question again after a failed delivery
   hx decide withdraw <D-n> --reason "<why it is moot>"
   hx decide link <D-n> <D-m>           mark two decisions as related (both keep their own answer)
   hx decide edit <D-n> --context "<text>"
@@ -33,7 +37,7 @@ export const DECIDE_USAGE = `Decisions for Alex (one store, shown in the Decisio
 
 // ---- argv: --option repeats, so decide parses its own ----
 
-const FLAGS = ["json", "open"];
+const FLAGS = ["json", "open", "more", "final"];
 const REPEATED = ["option"];
 
 function parse(argv) {
@@ -125,7 +129,17 @@ function route(hx, st, rec) {
   return { to: address, fallback: null };
 }
 
-// Sends the answer and records how it went. Never throws: the answer is already saved.
+// "explain this more", "why not B?": Alex wants more before he decides.
+const asksForMore = (text) => /^(explain|what|why|how|can you|could you|tell me more|need more|more context)\b/i.test(text) || /\?\s*$/.test(text);
+
+function message(rec, note) {
+  const head = `Decision ${rec.id} (${rec.ticket ?? "no ticket"}): ${oneLine(rec.decision)}`;
+  if (rec.status !== "question") return `${head} -> ${rec.answered_by}: ${oneLine(rec.answer)}${note}`;
+  const q = rec.questions.at(-1);
+  return `${head} -> ${q.by} asks before deciding: "${oneLine(q.text)}"${note} The decision stays open. Put the explanation in its context (hx decide edit ${rec.id} --context "...") or tell the manager; Alex then answers in the Decisions panel.`;
+}
+
+// Sends the answer (or Alex's question) and records how it went. Never throws: it is already saved.
 function deliver(hx, rec) {
   let to = null, fallback = null, error = null, name = null;
   try {
@@ -133,14 +147,20 @@ function deliver(hx, rec) {
     ({ to, fallback } = route(hx, st, rec));
     name = hx.displayName(st, to);
     const note = fallback ? ` (for ${rec.asker?.name ?? "the asker"}: ${fallback})` : "";
-    const text = `Decision ${rec.id} (${rec.ticket ?? "no ticket"}): ${oneLine(rec.decision)} -> ${rec.answered_by}: ${oneLine(rec.answer)}${note}`;
     // Without HC_TERMINAL_ID hc types the text as is, with no <hc from> tag.
     const { HC_TERMINAL_ID, ...env } = process.env;
-    hx.run("hc", ["send", to, text], undefined, env);
+    hx.run("hc", ["send", to, message(rec, note)], undefined, env);
+    if (rec.status === "question") {
+      // The manager hears every question too; the asker's copy is the delivery that counts.
+      try {
+        const manager = hx.findAgent(st, managerTarget());
+        if (manager.agent && manager.address !== to) hx.run("hc", ["send", manager.address, message(rec, ` (copy for the manager; ${name} has it too.)`)], undefined, env);
+      } catch {}
+    }
   } catch (e) {
     error = oneLine(e.stderr?.toString() || e.message).slice(0, 300);
   }
-  return append(() => ({ ev: "delivery", id: rec.id, to, name, ok: !error, error, fallback }));
+  return append(() => ({ ev: "delivery", id: rec.id, of: rec.status, to, name, ok: !error, error, fallback }));
 }
 
 const deliveryText = (d) => (d.ok ? `sent to ${d.name ?? d.to}${d.fallback ? ` (${d.fallback})` : ""}`
@@ -154,7 +174,7 @@ const suggestionText = (s) => (s ? `${s.answer}${s.reason ? ` (${s.reason})` : "
 function listText(records) {
   if (!records.length) return "no decisions";
   return groups(records).map((g) => [g.ticket, ...g.rows.map((r) => {
-    const state = r.status === "open" ? "open" : r.status === "answered" ? `answered: ${oneLine(r.answer)}${undelivered(r) ? " [NOT delivered]" : ""}` : `withdrawn: ${r.withdrawn_reason}`;
+    const state = r.status === "open" ? "open" : r.status === "question" ? `open, ${r.questions.at(-1).by} asked: ${oneLine(r.questions.at(-1).text)}${undelivered(r) ? " [NOT delivered]" : ""}` : r.status === "answered" ? `answered: ${oneLine(r.answer)}${undelivered(r) ? " [NOT delivered]" : ""}` : `withdrawn: ${r.withdrawn_reason}`;
     return `  ${r.id.padEnd(5)} ${oneLine(r.decision)}\n        suggestion: ${suggestionText(r.suggestion)}  |  ${state}  |  ${r.asker?.name ?? "?"}`;
   })].join("\n")).join("\n");
 }
@@ -169,6 +189,7 @@ function showText(r) {
     ...(r.command ? [`Command:    ${r.command}`] : []),
     `Asker:      ${r.asker?.name ?? "?"}${r.asker?.terminal ? ` (${r.asker.terminal}${r.asker.space ? `, ${r.asker.space}` : ""})` : ""}; owner: ${r.owner}`,
     `Created:    ${r.created_at}`,
+    ...r.questions.map((q) => `Question:   ${q.text}  (${q.by}, ${q.at})`),
     ...(r.status === "answered" ? [`Answer:     ${r.answer}  (${r.answered_by}, ${r.answered_at})`] : []),
     ...(r.status === "withdrawn" ? [`Withdrawn:  ${r.withdrawn_reason}  (${r.answered_at})`] : []),
     ...(r.delivery ? [`Delivery:   ${deliveryText(r.delivery)}`] : []),
@@ -212,7 +233,7 @@ export function decide(argv, hx) {
 
   if (sub === "list" || !sub) {
     const ticket = opt.ticket?.toUpperCase();
-    const records = read(storePath()).filter((r) => (!opt.open || r.status === "open") && (!ticket || r.ticket === ticket));
+    const records = read(storePath()).filter((r) => (!opt.open || isOpen(r)) && (!ticket || r.ticket === ticket));
     return print(opt, records, listText(records));
   }
 
@@ -225,16 +246,27 @@ export function decide(argv, hx) {
     const answer = need(rest.slice(1).join(" "), "the answer").trim();
     const e = append((records) => {
       const r = get(records, need(rest[0], "an id"));
-      if (r.status !== "open") throw new hx.Refused(`${r.id} is already ${r.status}${r.answer ? `: ${oneLine(r.answer)}` : ""}`);
-      return { ev: "answer", id: r.id, answer, by: opt.by ?? "Alex" };
+      if (!isOpen(r)) throw new hx.Refused(`${r.id} is already ${r.status}${r.answer ? `: ${oneLine(r.answer)}` : ""}`);
+      const more = opt.more || (!opt.final && asksForMore(answer));
+      return { ev: "answer", id: r.id, answer, by: opt.by ?? "Alex", ...(more ? { more: true } : {}) };
     });
     const d = deliver(hx, get(read(storePath()), e.id));
-    return print(opt, { id: e.id, answer, delivery: d }, `answered ${e.id}; ${deliveryText(d)}`);
+    return print(opt, { id: e.id, answer, question: Boolean(e.more), delivery: d },
+      `${e.more ? `${e.id} stays open with a question (--final makes it the decision)` : `answered ${e.id}`}; ${deliveryText(d)}`);
+  }
+
+  if (sub === "reopen") {
+    const e = append((records) => {
+      const r = get(records, need(rest[0], "an id"));
+      if (r.status !== "answered") throw new hx.Refused(`${r.id} is ${r.status}: only an answered decision reopens`);
+      return { ev: "reopen", id: r.id };
+    });
+    return print(opt, { id: e.id }, `${e.id} is open again; its answer is kept as a question`);
   }
 
   if (sub === "deliver") {
     const r = get(read(storePath()), need(rest[0], "an id"));
-    if (r.status !== "answered") throw new hx.Refused(`${r.id} is ${r.status}: nothing to deliver`);
+    if (r.status !== "answered" && r.status !== "question") throw new hx.Refused(`${r.id} is ${r.status}: nothing to deliver`);
     const d = deliver(hx, r);
     return print(opt, { id: r.id, delivery: d }, `${r.id}: ${deliveryText(d)}`);
   }
@@ -243,7 +275,7 @@ export function decide(argv, hx) {
     const reason = oneLine(need(opt.reason, "--reason"));
     const e = append((records) => {
       const r = get(records, need(rest[0], "an id"));
-      if (r.status !== "open") throw new hx.Refused(`${r.id} is already ${r.status}`);
+      if (!isOpen(r)) throw new hx.Refused(`${r.id} is already ${r.status}`);
       return { ev: "withdraw", id: r.id, reason };
     });
     return print(opt, { id: e.id }, `withdrew ${e.id}`);

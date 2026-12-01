@@ -19,16 +19,24 @@ export function fold(text) {
         id: e.id, ticket: e.ticket ?? null, asker: e.asker ?? null, owner: e.owner ?? "asker",
         decision: e.decision, context: e.context, options: e.options ?? [], suggestion: e.suggestion ?? null,
         command: e.command ?? null, status: "open", answer: null, answered_at: null, answered_by: null,
-        withdrawn_reason: null, links: [], delivery: null, created_at: e.at,
+        withdrawn_reason: null, links: [], delivery: null, questions: [], created_at: e.at,
       });
       continue;
     }
     const r = byId.get(e.id);
     if (!r) continue;
-    if (e.ev === "answer" && r.status === "open") Object.assign(r, { status: "answered", answer: e.answer, answered_at: e.at, answered_by: e.by ?? "Alex" });
-    else if (e.ev === "withdraw" && r.status === "open") Object.assign(r, { status: "withdrawn", withdrawn_reason: e.reason ?? "", answered_at: e.at });
+    if (e.ev === "answer" && isOpen(r)) {
+      // `more`: Alex asked for more instead of deciding, so the decision stays open.
+      if (e.more) { r.status = "question"; r.questions.push({ text: e.answer, at: e.at, by: e.by ?? "Alex" }); }
+      else Object.assign(r, { status: "answered", answer: e.answer, answered_at: e.at, answered_by: e.by ?? "Alex" });
+      r.delivery = null;
+    } else if (e.ev === "reopen" && r.status === "answered") {
+      // An answer that was a question after all: it moves to the questions, nothing is lost.
+      r.questions.push({ text: r.answer, at: r.answered_at, by: r.answered_by });
+      Object.assign(r, { status: "question", answer: null, answered_at: null, answered_by: null, delivery: null });
+    } else if (e.ev === "withdraw" && isOpen(r)) Object.assign(r, { status: "withdrawn", withdrawn_reason: e.reason ?? "", answered_at: e.at });
     else if (e.ev === "edit") r.context = e.context;
-    else if (e.ev === "delivery") r.delivery = { to: e.to, name: e.name ?? null, ok: e.ok, error: e.error ?? null, fallback: e.fallback ?? null, at: e.at };
+    else if (e.ev === "delivery" && r.status === (e.of ?? "answered")) r.delivery = { to: e.to, name: e.name ?? null, ok: e.ok, error: e.error ?? null, fallback: e.fallback ?? null, at: e.at };
     else if (e.ev === "link") {
       const other = byId.get(e.to);
       if (!other || other === r) continue;
@@ -41,8 +49,11 @@ export function fold(text) {
 
 export const nextId = (records) => `D-${records.reduce((max, r) => Math.max(max, idNumber(r.id)), 0) + 1}`;
 
-// An answer that never reached its owner still needs someone, so it counts as waiting.
-export const undelivered = (r) => r.status === "answered" && r.delivery?.ok === false;
+// Waiting for Alex: not decided yet, or Alex asked for more first ("question").
+export const isOpen = (r) => r.status === "open" || r.status === "question";
+
+// An answer or question that never reached its owner still needs someone, so it counts as waiting.
+export const undelivered = (r) => r.status !== "withdrawn" && r.delivery?.ok === false;
 
 // A view only: records grouped by ticket, the group with the newest record first, rows by number.
 export function groups(records) {

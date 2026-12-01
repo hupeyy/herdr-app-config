@@ -4,7 +4,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, home, appHome, theme, watchFolder, readTextFile, setShared, checking, props, run, settings } from "herdr";
-import { fold, groups, undelivered } from "./store.js";
+import { fold, groups, isOpen, undelivered } from "./store.js";
 import { jiraKey, fetchTicket, JIRA_TTL } from "./jira.js";
 
 const WIDE = 720; // below this the four columns stack as a card
@@ -59,7 +59,7 @@ export default class Decisions extends View {
   async load() {
     try {
       this.records = fold(await readTextFile(this.store) ?? "");
-      if (!props()?.store) setShared("decisions.open", this.records.filter((r) => r.status === "open").length);
+      if (!props()?.store) setShared("decisions.open", this.records.filter(isOpen).length);
     } catch (e) { this.error = String(e); }
   }
 
@@ -123,14 +123,16 @@ export default class Decisions extends View {
     });
   }
 
-  answer(id, text, cx) {
+  // kind "--final": a button's answer is the decision. "--more": Alex asks first, the row stays
+  // open. Typed text has no kind: hx decide reads "explain ...", "why ...?" as a question.
+  answer(id, text, cx, kind) {
     const answer = String(text ?? "").trim();
     if (!answer) { this.error = `${id}: write an answer first.`; cx.notify(); return; }
-    this.act(id, ["answer", id, answer], cx);
+    this.act(id, ["answer", id, answer, ...(kind ? [kind] : [])], cx);
   }
 
   shown() {
-    return this.records.filter((r) => this.filter === "all" || r.status === this.filter || (this.filter === "open" && undelivered(r)));
+    return this.records.filter((r) => this.filter === "all" || r.status === this.filter || (this.filter === "open" && (isOpen(r) || undelivered(r))));
   }
 
   button(t, id, label, onClick, { primary = false, disabled = false } = {}) {
@@ -153,14 +155,27 @@ export default class Decisions extends View {
 
   // What the Suggestion column holds: the suggestion, then every way to answer.
   suggestion(t, r) {
-    const s = r.suggestion, open = r.status === "open", busy = this.busy === r.id, off = Boolean(this.busy);
+    const s = r.suggestion, open = isOpen(r), busy = this.busy === r.id, off = Boolean(this.busy);
     const col = v_flex().gap(6).min_w(0)
       .child(div().text_size(12.5).text_color(t.foreground).child(s?.answer ?? "No suggestion"))
       .when(Boolean(s?.reason), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(s.reason)));
+    for (const [i, q] of r.questions.entries()) {
+      col.child(v_flex().gap(2)
+        .child(this.label(t, `${q.by} asked · ${age(q.at)}`))
+        .child(div().text_size(12.5).text_color(i === r.questions.length - 1 && open ? t.working : t.muted).child(q.text)));
+    }
+    if (open && r.questions.length) {
+      const d = r.delivery;
+      if (d?.ok) col.child(div().text_size(11).text_color(t.dim).child(`Sent to ${d.name ?? d.to}${d.fallback ? ` (${d.fallback})` : ""}. Waiting for more context.`));
+      else col.child(h_flex().gap(6).items_center().flex_wrap()
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.blocked).child(d ? `Question not delivered: ${d.error}` : "Question not delivered yet"))
+        .child(this.button(t, `retry-${r.id}`, busy ? "Sending…" : "Retry", (cx) => this.act(r.id, ["deliver", r.id], cx), { disabled: off })));
+    }
     if (open) {
       col.child(h_flex().gap(4).flex_wrap().min_w(0)
-        .when(Boolean(s?.answer), (el) => el.child(this.button(t, `take-${r.id}`, busy ? "Sending…" : "Take suggestion", (cx) => this.answer(r.id, s.answer, cx), { primary: true, disabled: off })))
-        .children(r.options.map((o, i) => this.button(t, `opt-${r.id}-${i}`, o, (cx) => this.answer(r.id, o, cx), { disabled: off })))
+        .when(Boolean(s?.answer), (el) => el.child(this.button(t, `take-${r.id}`, busy ? "Sending…" : "Take suggestion", (cx) => this.answer(r.id, s.answer, cx, "--final"), { primary: true, disabled: off })))
+        .children(r.options.map((o, i) => this.button(t, `opt-${r.id}-${i}`, o, (cx) => this.answer(r.id, o, cx, "--final"), { disabled: off })))
+        .child(this.button(t, `more-${r.id}`, "Need more context", (cx) => this.answer(r.id, "I need more context to decide this.", cx, "--more"), { disabled: off }))
         .child(this.button(t, `other-${r.id}`, this.typing === r.id ? "Cancel" : "Other…", (cx) => {
           this.typing = this.typing === r.id ? null : r.id;
           this.text.set_value("");
@@ -207,7 +222,7 @@ export default class Decisions extends View {
   }
 
   row(t, r, wide) {
-    const number = div().flex_none().w(40).text_size(12).font_semibold().text_color(r.status === "open" ? t.accent : t.dim).child(r.id);
+    const number = div().flex_none().w(40).text_size(12).font_semibold().text_color(isOpen(r) ? t.accent : t.dim).child(r.id);
     const decision = v_flex().gap(4).min_w(0)
       .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(r.decision))
       .child(this.meta(t, r));
@@ -237,8 +252,8 @@ export default class Decisions extends View {
   render() {
     const t = theme();
     const wide = (this.width ?? 0) >= WIDE;
-    const open = this.records.filter((r) => r.status === "open").length;
-    const count = (key) => this.records.filter((r) => key === "all" || r.status === key).length;
+    const open = this.records.filter(isOpen).length;
+    const count = (key) => this.records.filter((r) => key === "all" || r.status === key || (key === "open" && isOpen(r))).length;
     const shown = groups(this.shown());
     return v_flex().id("decisions-root").size_full().min_h(0).bg(t.chrome)
       .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
