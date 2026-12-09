@@ -30,6 +30,7 @@ fragment pr on PullRequest {
   stack { number size } stackEntry { position }
   author { __typename login }
   repository { name }
+  labels(first: 10) { nodes { name color } }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
   reviews(last: 50) { nodes { author { login } state submittedAt } }
   timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) {
@@ -302,6 +303,7 @@ function toPr(node, me) {
     title: node.title,
     url: node.url,
     draft: node.isDraft,
+    labels: node.labels?.nodes ?? [],
     checks: node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? "",
     // MERGEABLE, CONFLICTING or UNKNOWN: GitHub works it out lazily, so the first query after a push
     // often says UNKNOWN. keepMergeable fills that in from the last fetch.

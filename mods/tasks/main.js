@@ -21,7 +21,7 @@ const tabId = (x) => (x.kind === "ticket" ? `t:${x.key}` : x.kind === "linear" ?
 const BOARD_LEASE_MS = 40000;
 const boardOpen = () => Date.now() - (shared(BOARD)?.at ?? 0) < BOARD_LEASE_MS;
 import { POLL_MS, RECHECK_MS, STALE_MS, snapshot, refresh, forBranch, withMoves, moveTicket, prAction } from "./data.js";
-import { ticketDrawer, prPage } from "./detail.js";
+import { ticketDrawer, prPage, labelChips } from "./detail.js";
 import { toolbar, jiraBody } from "./jira.js";
 import { ink, onFill } from "./colors.js";
 import { brand } from "./brand.js";
@@ -431,6 +431,7 @@ export default class Tasks extends View {
     const prRow = (pr, prefix) => this.row(t, `${prefix}-${pr.url}`, { kind: "pr", url: pr.url }, [
       div().flex_none().text_color(t.dim).child(`#${pr.number}`),
       div().flex_1().min_w(0).truncate().text_color(t.foreground).child(pr.title),
+      ...labelChips(t, pr.labels, 1, `${prefix}-${pr.url}`),
       conflictChip(t, pr),
       ciBadge(t, pr, false),
     ].filter(Boolean));
@@ -656,6 +657,7 @@ export default class Tasks extends View {
       conflictChip(t, pr),
       div().flex_none().text_color(pr.branch === branch ? ink(t, "accent", paper) : t.dim).child(`#${pr.number}`),
       div().flex_1().min_w(0).truncate().text_color(pr.draft ? t.muted : t.foreground).tooltip(`${pr.repo} #${pr.number}  ${pr.title}`).child(pr.title),
+      ...labelChips(t, pr.labels, 3, `${prefix}-${pr.url}`),
       ...(withAuthor ? [div().flex_none().max_w(90).truncate().text_color(t.muted).child(pr.author)] : []),
       ...(withAuthor ? [myReviewBadge(t, pr, "glyph")] : []),
       reviewBadge(t, pr),

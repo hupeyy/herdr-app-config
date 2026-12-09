@@ -76,6 +76,17 @@ function copy(cx, text, what) {
 }
 
 
+// GitHub labels in GitHub's colours; `max` keeps a list row short (the rest count as "+n").
+export function labelChips(t, labels = [], max = Infinity, key = "") {
+  const shown = labels.slice(0, max);
+  return [
+    ...shown.map((l) => div().flex_none().px(6).h(18).rounded(9).flex().items_center().text_size(11).font_medium()
+      .bg(`#${l.color}`).text_color(onFill(t, `#${l.color}`)).child(l.name)),
+    ...(labels.length > shown.length ? [div().id(`lbl-more-${key}`).flex_none().text_size(11).text_color(t.dim)
+      .tooltip(labels.slice(max).map((l) => l.name).join(", ")).child(`+${labels.length - shown.length}`)] : []),
+  ];
+}
+
 const pill = (t, label, tone) =>
   div().flex_none().px(7).h(20).rounded(10).flex().items_center().text_size(11.5).font_medium()
     .bg(t[tone] ?? t.muted).text_color(onFill(t, t[tone] ?? t.muted)).child(label);
@@ -248,6 +259,7 @@ export function prPage(view, t, cx, url) {
       .when(pr.state === "OPEN" && pr.mergeable === "CONFLICTING", (el) => el.child(pill(t, "Conflicts", "blocked")
         .id("pr-conflicts").tooltip("Merge conflicts with the base branch: rebase or merge it before it can merge")))
       .child(div().font_medium().text_color(t.foreground).child(pr.author?.login ?? ""))
+      .children(labelChips(t, pr.labels))
       .child(div().px(6).h(20).flex().items_center().rounded(5).bg(t.raised).text_color(t.muted).child(pr.baseRefName))
       .child(div().text_color(t.dim).child("←"))
       .child(div().px(6).h(20).flex().items_center().rounded(5).bg(t.raised).text_color(t.muted).child(pr.headRefName))

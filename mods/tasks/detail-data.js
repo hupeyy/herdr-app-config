@@ -143,6 +143,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       id headRefOid number title body bodyHTML state isDraft url additions deletions changedFiles
       baseRefName headRefName updatedAt reviewDecision mergeable
       author { login }
+      labels(first: 20) { nodes { name color } }
       latestReviews(first: 50) { nodes { author { login } state body bodyHTML submittedAt } }
       reviewRequests(first: 50) { nodes { requestedReviewer {
         ... on User { login } ... on Team { name slug } ... on Bot { login } ... on Mannequin { login } } } }
@@ -177,6 +178,7 @@ export async function fetchPr(url) {
     ...pr,
     repo: `${owner}/${name}`,
     reviewDecision: pr.reviewDecision ?? "",
+    labels: pr.labels.nodes,
     latestReviews: pr.latestReviews.nodes,
     reviewRequests: pr.reviewRequests.nodes.map((n) => n.requestedReviewer).filter(Boolean),
     comments: pr.comments.nodes,
