@@ -1,10 +1,16 @@
-// Jira tickets and GitHub PRs, fetched once and shared by every copy of this mod.
+// Jira tickets, Linear issues and GitHub PRs, fetched once and shared by every copy of this mod.
+// Each source runs only while its integration is on (integrations.js).
 
 import { exec, home, readTextFile, shared, setShared, notify } from "herdr";
+import { integrations } from "./integrations.js";
+import { httpError } from "./http.js";
+import { fetchLinear, pruneLinearMoves, withLinearMoves } from "./linear-data.js";
 
 export const POLL_MS = 120000;
 // Data older than three polls is a lease that ran out: the views say it is stale.
 export const STALE_MS = POLL_MS * 3;
+export const RECHECK_MS = 20000;
+const RECHECKS = 3;
 const KEY = "tasks.snapshot";
 const BUSY = "tasks.fetching";
 const MOVES = "tasks.moves";
@@ -20,7 +26,8 @@ export const TICKET_KEY = /(?<![A-Za-z0-9])([A-Z][A-Z0-9]+-\d+)/i;
 
 const PR_FIELDS = `
 fragment pr on PullRequest {
-  number title url isDraft reviewDecision headRefName updatedAt
+  number title url isDraft reviewDecision mergeable headRefName baseRefName updatedAt
+  stack { number size } stackEntry { position }
   author { __typename login }
   repository { name }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
@@ -101,9 +108,9 @@ export async function jira(path, { method = "GET", body } = {}) {
   const response = await fetch(`${config.base}${path}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
   if (!response.ok) {
     const text = await response.text();
-    let reason = text.slice(0, 200);
-    try { reason = JSON.parse(text).errorMessages?.join(" ") || reason; } catch {}
-    throw new Error(`HTTP ${response.status} ${reason}`.trim());
+    let reason = "";
+    try { reason = JSON.parse(text).errorMessages?.join(" ") ?? ""; } catch {}
+    throw httpError(response.status, text, reason);
   }
   return response.status === 204 ? null : response.json();
 }
@@ -296,10 +303,24 @@ function toPr(node, me) {
     url: node.url,
     draft: node.isDraft,
     checks: node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? "",
+    // MERGEABLE, CONFLICTING or UNKNOWN: GitHub works it out lazily, so the first query after a push
+    // often says UNKNOWN. keepMergeable fills that in from the last fetch.
+    mergeable: node.mergeable ?? "UNKNOWN",
+    conflicts: node.mergeable === "CONFLICTING",
     branch: node.headRefName,
+    base: node.baseRefName,
+    // GitHub's own stack (gh stack link/submit): its number (not a PR number), size, and this PR's
+    // place in it, 1 = the bottom, based on dev.
+    stack: node.stack ? { number: node.stack.number, size: node.stack.size, at: node.stackEntry?.position ?? 0 } : null,
     author: node.author?.login ?? "",
     ticket: ticketOf(node.headRefName) ?? ticketOf(node.title),
   };
+}
+
+// An UNKNOWN PR keeps the conflict state it had in the last fetch, until GitHub has worked it out.
+function keepMergeable(prs, ...lastLists) {
+  const known = new Map(lastLists.flat().filter((p) => p?.mergeable && p.mergeable !== "UNKNOWN").map((p) => [p.url, p]));
+  return prs.map((p) => (p.mergeable === "UNKNOWN" && known.has(p.url) ? { ...p, conflicts: known.get(p.url).conflicts } : p));
 }
 
 // GitHub straight over HTTPS with gh's token. Starting gh for each call cost about a second
@@ -322,7 +343,7 @@ export async function github(path, { query, variables, accept } = {}) {
   });
   if (!response.ok) {
     if (response.status === 401) ghToken = null; // gh may have refreshed it: read it again next time
-    throw new Error(`HTTP ${response.status} ${(await response.text()).slice(0, 160)}`.trim());
+    throw httpError(response.status, await response.text());
   }
   return accept ? response.text() : response.json();
 }
@@ -342,9 +363,9 @@ async function fetchPrs() {
     others: `${scope} -author:@me -review-requested:@me sort:updated-desc`,
   });
   const me = data.viewer?.login ?? null;
-  // Bots (Dependabot) never request a review, and drafts are often not requested from me yet, so
-  // both stay in the list while open, showing my review. A push after my review asks me again.
-  const extra = data.others.nodes.filter((n) => n.author?.__typename === "Bot" || n.isDraft).map((n) => {
+  // Every open PR in the org stays in the list, asked of me or not (Alex, 2026-12-09: a shared
+  // account's PRs ask nobody), showing my review. A push after my review asks me again.
+  const extra = data.others.nodes.map((n) => {
     const pr = toPr(n, me);
     const pushed = n.commits?.nodes?.[0]?.commit?.committedDate;
     if (!pr.myReview || !pushed || pushed <= pr.myReview.at) return pr;
@@ -361,35 +382,57 @@ async function fetchPrs() {
   };
 }
 
+const sourcesOf = (on) => ["github", "jira", "linear"].filter((x) => on[x]).join(",");
+
 // Refreshes the shared snapshot unless another copy just did or is doing it.
-// A source that fails keeps its last good rows, so a Jira blip does not empty the board.
+// A source that fails keeps its last good rows, so a Jira blip does not empty the board. A source
+// switched off is not fetched and keeps its last rows too (other mods look up ticket titles in them).
 export async function refresh({ force = false } = {}) {
   const now = Date.now();
   const last = snapshot();
-  const fresh = last && !last.errors.length && last.columns && now - last.at < POLL_MS - 5000;
-  if (!force && fresh) return;
+  const on = integrations();
+  const sources = sourcesOf(on);
+  const fresh = last && !last.errors.length && last.sources === sources && now - last.at < POLL_MS - 5000;
+  // A PR GitHub has not checked for conflicts yet (UNKNOWN) gets a few sooner GitHub-only refetches.
+  const recheckDue = fresh && on.github && last.recheck > 0 && now - (last.prAt ?? last.at) >= RECHECK_MS - 2000;
+  if (!force && fresh && !recheckDue) return;
   if (now - (shared(BUSY) ?? 0) < 60000) return;
   setShared(BUSY, now);
+  const full = force || !fresh;
+  const withJira = full && on.jira;
+  const withLinear = full && on.linear;
   const errors = [];
-  const [jiraData, prs] = await Promise.all([
-    fetchJira().catch((e) => { errors.push(`Jira: ${e.message ?? e}`); return null; }),
-    fetchPrs().catch((e) => { errors.push(`GitHub: ${e.message ?? e}`); return null; }),
+  const [jiraData, linearData, prs] = await Promise.all([
+    withJira ? fetchJira().catch((e) => { errors.push(`Jira: ${e.message ?? e}`); return null; }) : null,
+    withLinear ? fetchLinear().catch((e) => { errors.push(`Linear: ${e.message ?? e}`); return null; }) : null,
+    on.github ? fetchPrs().catch((e) => { errors.push(`GitHub: ${e.message ?? e}`); return null; }) : null,
   ]);
+  const unknown = prs && [...prs.mine, ...prs.review, ...prs.reviewed].some((p) => p.mergeable === "UNKNOWN");
+  const kept = (list) => (list ? keepMergeable(list, last?.mine ?? [], last?.review ?? [], last?.reviewed ?? []) : null);
+  const ok = !errors.length;
   setShared(KEY, {
-    at: jiraData && prs ? Date.now() : last?.at ?? Date.now(),
+    at: full && ok ? Date.now() : last?.at ?? Date.now(),
+    sources: full && ok ? sources : last?.sources ?? "",
+    prAt: prs ? Date.now() : last?.prAt ?? null,
     tickets: jiraData?.tickets ?? last?.tickets ?? [],
     columns: jiraData?.columns ?? last?.columns ?? [],
     sprint: jiraData?.sprint ?? last?.sprint ?? "",
     jiraPlan: jiraData?.plan ?? last?.jiraPlan ?? [],
     jiraMe: jiraData?.me ?? last?.jiraMe ?? null,
-    mine: prs?.mine ?? last?.mine ?? [],
-    review: prs?.review ?? last?.review ?? [],
-    reviewed: prs?.reviewed ?? last?.reviewed ?? [],
+    // { issues, columns, cycle, me }, or { needsKey: true } until a Linear API key is added.
+    linear: linearData ?? last?.linear ?? null,
+    mine: kept(prs?.mine) ?? last?.mine ?? [],
+    review: kept(prs?.review) ?? last?.review ?? [],
+    reviewed: kept(prs?.reviewed) ?? last?.reviewed ?? [],
     ghMe: prs?.me ?? last?.ghMe ?? null,
+    recheck: !unknown ? 0 : full ? RECHECKS : Math.max(0, (last?.recheck ?? 1) - 1),
     errors,
   });
   setShared(BUSY, 0);
   if (jiraData) pruneMoves(now);
+  if (linearData?.issues) pruneLinearMoves(now);
+  // A switch flipped during the fetch (its own refresh was skipped as busy): fetch the new set now.
+  if (sourcesOf(integrations()) !== sources) await refresh({ force: true });
 }
 
 // The PR actions in the rail's dropdown, through gh. Merge uses a merge commit, as the team does.
@@ -429,6 +472,7 @@ export async function fetchAllPrs(owner, me) {
     after = data.search.pageInfo.endCursor;
   }
   const owners = [viewer.login, ...viewer.organizations.nodes.map((o) => o.login)];
+  prs = keepMergeable(prs, shared(ALL_PRS)?.prs ?? []);
   const result = { owner, at: Date.now(), prs, total, owners, me: viewer.login };
   setShared(ALL_PRS, result);
   return result;
@@ -441,9 +485,12 @@ export function openUrl(url) {
 // The ticket and PRs a branch belongs to: the PR on that branch first, then its ticket's other PRs.
 export function forBranch(snap, branch) {
   const key = ticketOf(branch);
-  const ticket = withMoves(snap?.tickets ?? []).find((t) => t.key === key) ?? null;
+  const on = integrations();
+  const ticket = on.jira ? withMoves(snap?.tickets ?? []).find((t) => t.key === key) ?? null : null;
+  // A Linear issue by its key in the branch, or by Linear's own suggested branch name.
+  const issue = on.linear ? withLinearMoves(snap?.linear?.issues ?? []).find((x) => x.key === key || (branch && x.branch === branch)) ?? null : null;
   const prs = [...(snap?.mine ?? []), ...(snap?.review ?? [])]
     .filter((p) => (branch && p.branch === branch) || (key && p.ticket === key))
     .sort((a, b) => (b.branch === branch) - (a.branch === branch));
-  return { key, ticket, prs };
+  return { key: key ?? issue?.key ?? null, ticket, issue, prs };
 }

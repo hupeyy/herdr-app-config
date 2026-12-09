@@ -39,11 +39,14 @@ function filtered(snap, search) {
     (!q || x.key.toLowerCase().includes(q) || x.summary.toLowerCase().includes(q) || x.epic?.summary.toLowerCase().includes(q)));
 }
 
+// Long status names get a short pill label; the tooltip keeps the full name.
+const SHORT_STATUS = { "Selected for Development": "Selected" };
+
 const pill = (t, x) =>
-  h_flex().flex_none().px(6).h(18).gap(4).rounded(5).items_center().text_size(11).font_medium()
+  h_flex().flex_none().max_w(96).px(5).h(16).gap(4).rounded(4).items_center().text_size(10.5).font_medium()
     .bg(t[CATEGORY_TONE[x.category]] ?? t.muted).text_color(onFill(t, t[CATEGORY_TONE[x.category]] ?? t.muted))
     .when(Boolean(x.moving), (el) => el.child(div().frames(SPINNER, 80)))
-    .child(x.status);
+    .child(div().min_w(0).truncate().child(SHORT_STATUS[x.status] ?? x.status));
 
 const chip = (t, id, label, on, onClick, count) =>
   h_flex().id(id).h(24).px(8).gap(5).flex_none().items_center().rounded(12).text_size(11.5)
@@ -99,9 +102,9 @@ function row(view, t, snap, x, { showEpic }) {
     .on_click((_e, cx) => view.openDetail({ kind: "ticket", key: x.key, url: x.url }, cx))
     .child(div().w(96).flex_none().text_color(t.dim).child(x.key))
     .child(div().w(54).flex_none().text_size(10.5).text_color(t.dim).child(scopeOf(x) === "backlog" ? "Backlog" : ""))
-    .child(h_flex().id(`st-${x.key}`).w(130).flex_none().cursor_pointer().tooltip("Change status")
-      .on_click((_e, cx) => { cx.stop_propagation(); view.picking = picking ? null : x.key; cx.notify(); })
-      .child(pill(t, x)))
+    // Only the pill changes the status; the rest of the cell opens the issue like the row.
+    .child(h_flex().w(100).flex_none().child(pill(t, x).id(`st-${x.key}`).cursor_pointer().tooltip(`${x.status}: click to change`)
+      .on_click((_e, cx) => { cx.stop_propagation(); view.picking = picking ? null : x.key; cx.notify(); })))
     .child(div().w(30).flex_none().text_size(11).text_color(t.muted).tooltip(x.assignee).child(initials(x.assignee)))
     .child(div().w(60).flex_none().text_color(x.priority.startsWith("High") ? ink(t, "blocked", t.popover) : t.muted).child(x.priority))
     .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.summary))
@@ -205,7 +208,10 @@ function boardView(view, t, snap, tickets) {
 }
 
 export function jiraBody(view, t, snap) {
-  if (!snap?.columns) return div().p(12).text_color(t.dim).child("Loading Jira…");
+  if (!snap?.columns?.length) {
+    const error = snap?.errors?.find((e) => e.startsWith("Jira:"));
+    return div().p(12).text_color(error ? ink(t, "blocked", t.popover) : t.dim).child(error ?? "Loading Jira…");
+  }
   const tickets = filtered(snap, view.search.value());
   if (!tickets.length) return div().p(12).text_color(t.dim).child("No tickets match these filters.");
   const { view: mode } = prefs();

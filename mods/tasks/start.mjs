@@ -22,9 +22,13 @@ function jiraBase() {
   return line?.slice(line.indexOf(":") + 1).trim().replace(/^["']|["']$/g, "").replace(/\/+$/, "");
 }
 
+// RipplePoint's tickets live in Linear (team RPT, was RIP: Linear redirects the old keys); RIPPLE-<n> stays on Jira.
+const LINEAR_KEY = /^(RPT|RIP)-\d+$/i;
+const linearUrl = (key) => `https://linear.app/ripplepoint/issue/${key.toUpperCase().replace(/^RIP-/, "RPT-")}`;
+
 function item() {
   const key = /^[A-Z][A-Z0-9]+-\d+$/i.test(arg) ? arg.toUpperCase() : null;
-  if (key) return { kind: "ticket", key, url: `${jiraBase()}/browse/${key}` };
+  if (key) return { kind: "ticket", key, url: LINEAR_KEY.test(key) ? linearUrl(key) : `${jiraBase()}/browse/${key}` };
   const short = /^([^/\s]+\/[^#\s]+)#(\d+)$/.exec(arg);
   const ref = short ? `https://github.com/${short[1]}/pull/${short[2]}` : arg;
   const pr = JSON.parse(run("gh", ["pr", "view", ref, "--json", "number,title,headRefName,baseRefName,url"]));

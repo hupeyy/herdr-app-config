@@ -1,6 +1,6 @@
-// Jira and GitHub, Orca style. props.view "rail" is the compact sidebar block (props.rail "jira" or
-// "github" draws only that side, as the panel's Jira and GitHub tabs); with no view (opened by
-// mod.open or a tab) it is the full board.
+// Linear, Jira and GitHub, Orca style. props.view "rail" is the compact sidebar block (props.rail
+// "linear", "jira" or "github" draws only that side, as the panel's tabs); with no view (opened by
+// mod.open or a tab) it is the full board. Each source can be switched off (integrations.js).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, TextareaState } from "gpui-base";
@@ -12,21 +12,29 @@ import { spaces, focused, panes, props, theme, layout, closeOverlay, openOverlay
 // the board with mod.open (the same toggle as ctrl-shift-j) only when none holds the lease.
 const BOARD = "tasks.board";
 const REQUEST = "tasks.request";
+// Rail lists run lowest number first: a PR's number, a ticket or issue key's number (RPT-3980).
+const numberOf = (x) => Number(x?.number ?? String(x?.key ?? "").split("-").pop()) || Infinity;
+const byNumber = (list) => [...list].sort((a, b) => numberOf(a) - numberOf(b) || 0);
 // The tickets and PRs open as tabs in the board, in tab order.
 const OPEN = "tasks.open";
-const tabId = (x) => (x.kind === "ticket" ? `t:${x.key}` : `p:${x.url}`);
+const tabId = (x) => (x.kind === "ticket" ? `t:${x.key}` : x.kind === "linear" ? `l:${x.key}` : `p:${x.url}`);
 const BOARD_LEASE_MS = 40000;
 const boardOpen = () => Date.now() - (shared(BOARD)?.at ?? 0) < BOARD_LEASE_MS;
-import { POLL_MS, STALE_MS, snapshot, refresh, forBranch, withMoves, moveTicket, prAction } from "./data.js";
+import { POLL_MS, RECHECK_MS, STALE_MS, snapshot, refresh, forBranch, withMoves, moveTicket, prAction } from "./data.js";
 import { ticketDrawer, prPage } from "./detail.js";
 import { toolbar, jiraBody } from "./jira.js";
 import { ink, onFill } from "./colors.js";
 import { brand } from "./brand.js";
 import { PR_ACTIONS, prActions, ownMenu, openPrMenu } from "./pr-menu.js";
 import { PRESETS, setPrPrefs, prData, filteredPrs, prGroupsOf, prToolbar } from "./prs.js";
+import { INTEGRATIONS, integrations, setEnabled } from "./integrations.js";
+import { moveIssue } from "./linear-data.js";
+import { linearToolbar, linearBody, linearDrawer, linearIssues, keyForm } from "./linear.js";
 
 // Which mark a board tab and a rail section carry.
-const TAB_BRAND = { jira: "jira", prs: "github" };
+const TAB_BRAND = { linear: "linear", jira: "jira", prs: "github" };
+// The brand of a ticket, issue or PR tab.
+const markOf = (x) => (x.kind === "ticket" ? "jira" : x.kind === "linear" ? "linear" : "github");
 
 // The surface this render draws on (rail: chrome, board: popover), for readable status text.
 // Set at the start of each render, which runs to the end before another copy renders.
@@ -46,7 +54,9 @@ const REVIEW = {
 };
 const CATEGORY = { indeterminate: "working", done: "done", new: "muted" };
 const CATEGORY_ORDER = { indeterminate: 0, new: 1, done: 2 };
-const TABS = [["jira", "Jira"], ["prs", "GitHub"]];
+// The board's tabs, each shown only while its integration is on.
+const ALL_TABS = [["linear", "Linear", "linear"], ["jira", "Jira", "jira"], ["prs", "GitHub", "github"]];
+const boardTabs = () => { const on = integrations(); return ALL_TABS.filter(([, , source]) => on[source]); };
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -91,6 +101,14 @@ const ciBadge = (t, pr, long) => {
   const [glyph, word, tone] = CI[pr.checks] ?? ["", "", "dim"];
   return div().flex_none().text_color(ink(t, tone, paper)).child(long ? (glyph ? `${glyph} ${word}` : "") : glyph);
 };
+
+// Merge conflicts with the base branch: a red chip, or nothing.
+const CONFLICT_TIP = "Merge conflicts with the base branch: rebase or merge it before it can merge";
+const conflictChip = (t, pr) => (pr.conflicts
+  ? div().id(`cf-${pr.url}`).flex_none().items_center().flex().text_color(ink(t, "blocked", paper))
+    .role("image").accessibility_label(CONFLICT_TIP).tooltip(CONFLICT_TIP)
+    .child(svg(TASK_ICON("fists-clash")).size(18))
+  : null);
 
 const names = (list) => list.map((x) => x.who).join(", ");
 
@@ -147,7 +165,7 @@ export default class Tasks extends View {
       return;
     }
     this.rail = props()?.view === "rail";
-    this.tab = "jira";
+    this.tab = boardTabs()[0]?.[0] ?? "linear";
     this.folded = new Set(["rail-sprint"]);
     this.foldedDone = false;
     if (!this.rail) {
@@ -162,6 +180,17 @@ export default class Tasks extends View {
       this.prSearch.on("change", (_e, cx) => cx.notify());
       this.prSearch.on("focus", (_e, cx) => { this.searchFocused = true; cx.notify(); });
       this.prSearch.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
+      this.linearSearch = InputState.new({ placeholder: "Search key, title or project   ( / )" });
+      this.linearSearch.on("change", (_e, cx) => cx.notify());
+      this.linearSearch.on("focus", (_e, cx) => { this.searchFocused = true; cx.notify(); });
+      this.linearSearch.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
+      this.linearKey = InputState.new({ placeholder: "lin_api_…" });
+      this.linearKey.set_masked(true);
+      this.linearKey.on("focus", (_e, cx) => { this.searchFocused = true; cx.notify(); });
+      this.linearKey.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
+      this.linearComment = TextareaState.new({ placeholder: "Add a Linear comment (markdown)…", rows: 3 });
+      this.linearComment.on("focus", (_e, cx) => { this.searchFocused = true; cx.notify(); });
+      this.linearComment.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
       this.comment = TextareaState.new({ placeholder: "Add a Jira comment…", rows: 3 });
       this.comment.on("focus", (_e, cx) => { this.searchFocused = true; cx.notify(); });
       this.comment.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
@@ -179,10 +208,12 @@ export default class Tasks extends View {
       cx.timer.every(15000, () => this.holdBoard());
     }
     this.move = (ticket, column, cx) => cx.spawn(async (cx) => { await moveTicket(ticket, column); cx.notify(); });
+    this.moveLinear = (issue, column, cx) => cx.spawn(async (cx) => { await moveIssue(issue, column); cx.notify(); });
     const tick = (cx, force) => cx.spawn(async (cx) => { await refresh({ force }); cx.notify(); });
     this.reload = (cx) => tick(cx, true);
     // Each copy polls; refresh() skips the call when another copy fetched within the poll.
     cx.timer.every(POLL_MS, (cx) => tick(cx, false));
+    cx.timer.every(RECHECK_MS, (cx) => { if (snapshot()?.recheck) tick(cx, false); });
     tick(cx, false);
     // Repaints the "updated Nm ago" text; the data itself is shared and re-renders by itself.
     cx.timer.every(60000, (cx) => cx.notify());
@@ -211,10 +242,28 @@ export default class Tasks extends View {
   // workspaces close first (pinned ones stay), so the strip shows that workspace's tickets and PRs.
   takeRequest(target) {
     if (target?.workspace) this.keepWorkspace(target.workspace);
-    if (target?.targets) this.openTabs(target.targets.map((x) => ({ ...x, workspace: target.workspace })));
+    if (target?.targets) this.openTabs(target.targets.map((x) => ({ ...this.retarget(x), workspace: target.workspace })));
     else if (target?.tab && PRESETS[target.tab]) { setPrPrefs(PRESETS[target.tab]); this.tab = "prs"; this.detail = null; }
-    else if (target?.tab) { this.tab = target.tab; this.detail = null; }
-    else if (target?.kind) this.openTabs([target]);
+    else if (target?.tab) { this.tab = this.shownTab(target.tab); this.detail = null; }
+    else if (target?.kind) this.openTabs([this.retarget(target)]);
+  }
+
+  // Other mods ask for a "ticket" by key (a dev workspace's ticket button): a key Linear holds, or
+  // any key while Jira is off, opens as a Linear issue.
+  retarget(x) {
+    if (x?.kind !== "ticket") return x;
+    const on = integrations();
+    const issue = linearIssues(snapshot()).find((i) => i.key === x.key);
+    return on.linear && (issue || !on.jira) ? { kind: "linear", key: x.key, url: issue?.url ?? x.url } : x;
+  }
+
+  // A tab that is switched off falls back to the first one that is on (the tickets side first).
+  shownTab(tab) {
+    const tabs = boardTabs().map(([id]) => id);
+    if (tabs.includes(tab)) return tab;
+    if (tab === "jira" && tabs.includes("linear")) return "linear";
+    if (tab === "linear" && tabs.includes("jira")) return "jira";
+    return tabs[0] ?? tab;
   }
 
   keepWorkspace(workspace) {
@@ -258,12 +307,13 @@ export default class Tasks extends View {
   // Board, then one tab per open ticket or PR, like browser tabs.
   tabStrip(t) {
     const snap = snapshot();
-    const label = (x) => (x.kind === "ticket" ? x.key : (() => {
+    const label = (x) => (x.kind === "ticket" || x.kind === "linear" ? x.key : (() => {
       const m = x.url?.match(/github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)/);
       return m ? `${m[1]} #${m[2]}` : "Pull request";
     })());
     const tip = (x) => (x.kind === "ticket"
       ? `${x.key} ${snap?.tickets?.find((k) => k.key === x.key)?.summary ?? ""}`
+      : x.kind === "linear" ? `${x.key} ${linearIssues(snap).find((k) => k.key === x.key)?.summary ?? ""}`
       : [...(snap?.mine ?? []), ...(snap?.review ?? [])].find((p) => p.url === x.url)?.title ?? x.url);
     const tab = (id, active, children, onClick, onClose, pin) => h_flex().id(id).h(28).pl(10).pr(onClose || pin ? 4 : 10).gap(6).flex_none()
       .items_center().rounded(7).cursor_pointer().max_w(240)
@@ -283,7 +333,7 @@ export default class Tasks extends View {
     return h_flex().id("open-tabs").px(10).h(40).flex_none().gap(4).items_center().border_b(1).border_color(t.border).overflow_x_scrollbar()
       .child(tab("open-board", !this.detail, [svg(ICON("layers")).size(13), div().child("Board")], () => this.show(null)))
       .children(this.open.map((x) => tab(`open-${tabId(x)}`, Boolean(this.detail) && tabId(this.detail) === tabId(x),
-        [brand(t, x.kind === "ticket" ? "jira" : "github", 13, t.popover), div().truncate().tooltip(tip(x)).child(label(x))],
+        [brand(t, markOf(x), 13, t.popover), div().truncate().tooltip(tip(x)).child(label(x))],
         () => this.show(x), (cx) => this.closeTab(x, cx), { on: Boolean(x.pinned), toggle: (cx) => this.togglePin(x, cx) })))
       .child(div().flex_1())
       .when(this.open.filter((o) => !o.pinned).length > 1, (el) => el.child(div().id("close-all-tabs").px(8).h(26).flex_none()
@@ -335,10 +385,11 @@ export default class Tasks extends View {
           openPrMenu(menu, this.menuBounds);
         })
         .child(svg(ICON("chevron-down")).size(12))))
-      .child(div().id(`${id}-web`).flex_none().p(2).rounded(4).opacity(0.75).tooltip(target.kind === "pr" ? "Open in GitHub" : "Open in Jira")
+      .child(div().id(`${id}-web`).flex_none().p(2).rounded(4).opacity(0.75)
+        .tooltip(target.kind === "pr" ? "Open in GitHub" : target.kind === "linear" ? "Open in Linear" : "Open in Jira")
         .hover((s) => s.opacity(1).bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(target.url); })
-        .child(brand(t, target.kind === "pr" ? "github" : "jira", 12, t.chrome)));
+        .child(brand(t, markOf(target), 12, t.chrome)));
   }
 
   // ---- Rail: the compact sidebar view ----
@@ -346,7 +397,10 @@ export default class Tasks extends View {
   renderRail(t, snap) {
     const branch = currentBranch();
     const here = forBranch(snap, branch);
-    const inProgress = withMoves(snap?.tickets ?? []).filter((x) => x.mine && x.category === "indeterminate");
+    const on = integrations();
+    const inProgress = on.jira ? withMoves(snap?.tickets ?? []).filter((x) => x.mine && x.category === "indeterminate") : [];
+    const linearActive = on.linear ? linearIssues(snap).filter((x) => x.category === "indeterminate") : [];
+    const prsOf = (list) => (on.github ? list ?? [] : []);
     const stale = snap && Date.now() - snap.at > STALE_MS;
 
     // Both rail views report their drawn width, so switching between them follows the real size.
@@ -362,19 +416,20 @@ export default class Tasks extends View {
       return v_flex().id("tasks-rail").size_full().on_size_change(measure).bg(t.chrome).when(!ownColumn(), (el) => el.border_t(1).border_color(t.border))
         .pt(10).gap(8).items_center().cursor_pointer().on_click(() => run("mod.open", { name: "tasks" }))
         .child(svg(ICON("layers")).size(15).text_color(stale ? ink(t, "blocked", paper) : t.dim))
-        .child(count(snap?.review.length ?? 0, "blocked", "Review requests"))
-        .child(count(snap?.mine.length ?? 0, "foreground", "My PRs"))
-        .child(count(inProgress.length, "working", "Active tickets"));
+        .when(on.github, (el) => el.child(count(snap?.review.length ?? 0, "blocked", "Team PRs"))
+          .child(count(snap?.mine.length ?? 0, "foreground", "My PRs")))
+        .when(on.jira || on.linear, (el) => el.child(count(inProgress.length + linearActive.length, "working", "Active tickets")));
     }
 
     const prRow = (pr, prefix) => this.row(t, `${prefix}-${pr.url}`, { kind: "pr", url: pr.url }, [
       div().flex_none().text_color(t.dim).child(`#${pr.number}`),
       div().flex_1().min_w(0).truncate().text_color(t.foreground).child(pr.title),
+      conflictChip(t, pr),
       ciBadge(t, pr, false),
-    ]);
+    ].filter(Boolean));
     const section = (id, label, items, tone, draw, mark) => [
       this.header(t, id, label, items.length, tone, mark),
-      ...(this.folded.has(id) ? [] : items.map(draw)),
+      ...(this.folded.has(id) ? [] : byNumber(items).map(draw)),
     ];
 
     const hereRows = [];
@@ -385,25 +440,37 @@ export default class Tasks extends View {
         pill(t, here.ticket.status, CATEGORY[here.ticket.category]),
       ]));
     }
-    for (const pr of here.prs.slice(0, 3)) {
+    if (here.issue) {
+      hereRows.push(this.row(t, "here-issue", { kind: "linear", key: here.issue.key, url: here.issue.url }, [
+        div().flex_none().text_color(t.dim).child(here.issue.key),
+        div().flex_1().min_w(0).truncate().text_color(t.foreground).child(here.issue.summary),
+        pill(t, here.issue.status, CATEGORY[here.issue.category]),
+      ]));
+    }
+    for (const pr of prsOf(here.prs).slice(0, 3)) {
       hereRows.push(this.row(t, `here-${pr.url}`, { kind: "pr", url: pr.url }, [
         div().flex_none().text_color(pr.branch === branch ? ink(t, "accent", paper) : t.dim).child(`#${pr.number}`),
         div().flex_1().min_w(0).truncate().text_color(t.foreground).child(pr.title),
+        conflictChip(t, pr),
         ciBadge(t, pr, false),
         reviewBadge(t, pr),
-      ]));
+      ].filter(Boolean)));
     }
 
     const rows = [
-      ...(here.key || here.prs.length
+      ...(hereRows.length
         ? [this.header(t, "rail-here", here.key ?? "This branch", hereRows.length, "accent"), ...(this.folded.has("rail-here") ? [] : hereRows)]
         : []),
-      ...section("rail-review", "Review requests", snap?.review ?? [], "blocked", (pr) => prRow(pr, "rv"), "github"),
-      ...section("rail-mine", "My PRs", snap?.mine ?? [], null, (pr) => prRow(pr, "mn"), "github"),
-      ...section("rail-sprint", "Active", inProgress, "working", (x) => this.row(t, `sp-${x.key}`, { kind: "ticket", key: x.key, url: x.url }, [
+      ...(on.github ? section("rail-review", "Team PRs", snap?.review ?? [], "blocked", (pr) => prRow(pr, "rv"), "github") : []),
+      ...(on.github ? this.zone(t, "rail-mine-zone", section("rail-mine", "My PRs", snap?.mine ?? [], null, (pr) => prRow(pr, "mn"), "github")) : []),
+      ...(on.linear ? section("rail-linear", "Active", linearActive, "working", (x) => this.row(t, `la-${x.key}`, { kind: "linear", key: x.key, url: x.url }, [
         div().flex_none().text_color(t.dim).child(x.key),
         div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.summary),
-      ]), "jira"),
+      ]), "linear") : []),
+      ...(on.jira ? section("rail-sprint", "Active", inProgress, "working", (x) => this.row(t, `sp-${x.key}`, { kind: "ticket", key: x.key, url: x.url }, [
+        div().flex_none().text_color(t.dim).child(x.key),
+        div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.summary),
+      ]), "jira") : []),
     ];
 
     return v_flex().id("tasks-rail").size_full().min_h(0).on_size_change(measure).bg(t.chrome).when(!ownColumn(), (el) => el.border_t(1).border_color(t.border)).text_size(12.5)
@@ -463,6 +530,14 @@ export default class Tasks extends View {
         .children(rows));
   }
 
+  // My PRs sit on an accent-tinted backdrop, like the sidebar's locked dev workspaces (space-panel lockedZone).
+  zone(t, id, rows) {
+    if (!rows.length) return [];
+    return [v_flex().id(id).mt(6).pb(6).flex_none().rounded(12)
+      .bg(`${String(t.accent).slice(0, 7)}0d`).border_1().border_color(`${String(t.accent).slice(0, 7)}33`)
+      .children(rows)];
+  }
+
   // An empty list draws nothing, not even its header.
   railSection(t, id, label, items, tone, draw) {
     if (!items.length) return [];
@@ -500,7 +575,7 @@ export default class Tasks extends View {
     ]);
     const rows = [
       ...this.railSection(t, "jr-here", here.key ?? "This branch", here.ticket ? [here.ticket] : [], "accent", ticketRow("jh", true)),
-      ...groups.flatMap((g) => this.railSection(t, `jr-col-${g.c.name}`, g.c.name, g.items, CATEGORY[g.items[0].category], ticketRow("jc", false))),
+      ...groups.flatMap((g) => this.railSection(t, `jr-col-${g.c.name}`, g.c.name, byNumber(g.items), CATEGORY[g.items[0].category], ticketRow("jc", false))),
     ];
     const filter = div().id("jira-filter").flex_none().px(7).h(20).flex().items_center().rounded(5).text_size(11)
       .bg(t.selected).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -514,6 +589,51 @@ export default class Tasks extends View {
     return this.railFrame(t, snap, "jira", "Jira", snap?.sprint, "jira", rows, all ? "No tickets." : "No tickets assigned to you.", filter);
   }
 
+  // One Linear rail, like the Jira one: my issues by workflow state, done lanes folded.
+  renderLinearRail(t, snap) {
+    const here = forBranch(snap, currentBranch());
+    const issues = linearIssues(snap).filter((x) => x.key !== here.issue?.key);
+    const columns = [...(snap?.linear?.columns ?? []), { name: "Other", stateIds: [] }];
+    const columnOf = (x) => columns.find((c) => c.stateIds.includes(x.statusId)) ?? columns[columns.length - 1];
+    const groups = columns.map((c) => ({ c, items: issues.filter((x) => columnOf(x) === c) })).filter((g) => g.items.length);
+    if (narrow(this.railWidth)) {
+      const count = (category) => issues.filter((x) => x.category === category).length;
+      return this.compactRail(t, "linear", "linear", [[count("indeterminate"), "working", "In progress"], [count("new"), "foreground", "To do"]]);
+    }
+    for (const g of groups) {
+      const id = `lr-col-${g.c.name}`;
+      if (this.seenColumns?.has(id)) continue;
+      (this.seenColumns ??= new Set()).add(id);
+      if (g.items.every((x) => x.category === "done")) this.folded.add(id);
+    }
+    const issueRow = (prefix, withStatus) => (x) => this.row(t, `${prefix}-${x.key}`, { kind: "linear", key: x.key, url: x.url }, [
+      div().flex_none().text_color(t.dim).child(x.key),
+      div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(x.project ? `${x.summary}\nProject: ${x.project}` : x.summary).child(x.summary),
+      ...(withStatus ? [pill(t, x.status, CATEGORY[x.category])] : []),
+      ...(x.scope === "none" ? [div().flex_none().text_size(11).text_color(t.dim).child("No cycle")] : []),
+    ]);
+    const rows = snap?.linear?.needsKey
+      ? [v_flex().p(8).gap(8).child(div().text_color(t.muted).child("Add a Linear API key to see your issues."))
+        .child(div().id("linear-add-key").px(8).h(26).flex().items_center().rounded(6).bg(t.selected).text_color(t.foreground).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.openDetail({ tab: "linear" }, cx)).child("Add a Linear API key"))]
+      : [
+        ...this.railSection(t, "lr-here", here.key ?? "This branch", here.issue ? [here.issue] : [], "accent", issueRow("lh", true)),
+        ...groups.flatMap((g) => this.railSection(t, `lr-col-${g.c.name}`, g.c.name, byNumber(g.items), CATEGORY[g.items[0].category], issueRow("lc", false))),
+      ];
+    return this.railFrame(t, snap, "linear", "Linear", snap?.linear?.cycle, "linear", rows, "No issues assigned to you.");
+  }
+
+  // A rail whose integration is switched off: says so, with a way back on.
+  offRail(t, source, label) {
+    return v_flex().id(`${source}-off`).size_full().bg(t.chrome).p(16).gap(10).text_size(12.5)
+      .child(h_flex().gap(8).items_center().child(brand(t, source, 13, t.chrome)).child(div().text_color(t.muted).child(`${label} is off`)))
+      .child(div().text_color(t.dim).child(`Turn it on here or in the Tasks board's Integrations menu.`))
+      .child(div().id(`${source}-turn-on`).px(10).h(26).flex().items_center().rounded(6).bg(t.selected).text_color(t.foreground)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { setEnabled(source, true); this.reload(cx); })
+        .child(`Turn ${label} on`));
+  }
+
   renderGithubRail(t, snap) {
     // Two lists only: my PRs, and other people's PRs waiting on my review. Both show each PR's review
     // state as the same icons; a request also names its author.
@@ -521,18 +641,41 @@ export default class Tasks extends View {
     const mine = snap?.mine ?? [];
     const requests = snap?.review ?? [];
     if (narrow(this.railWidth)) {
-      return this.compactRail(t, "github", "mine", [[mine.length, "foreground", "My PRs"], [requests.length, "blocked", "Review requests"]]);
+      const conflicted = mine.filter((p) => p.conflicts).length;
+      return this.compactRail(t, "github", "mine", [[mine.length, conflicted ? "blocked" : "foreground", conflicted ? `My PRs, ${conflicted} with conflicts` : "My PRs"], [requests.length, "blocked", "Team PRs"]]);
     }
     const prRow = (prefix, withAuthor) => (pr) => this.row(t, `${prefix}-${pr.url}`, { kind: "pr", url: pr.url }, [
       ciBadge(t, pr, false),
+      conflictChip(t, pr),
       div().flex_none().text_color(pr.branch === branch ? ink(t, "accent", paper) : t.dim).child(`#${pr.number}`),
       div().flex_1().min_w(0).truncate().text_color(pr.draft ? t.muted : t.foreground).tooltip(`${pr.repo} #${pr.number}  ${pr.title}`).child(pr.title),
       ...(withAuthor ? [div().flex_none().max_w(90).truncate().text_color(t.muted).child(pr.author)] : []),
       ...(withAuthor ? [myReviewBadge(t, pr, "glyph")] : []),
       reviewBadge(t, pr),
-    ]);
+    ].filter(Boolean));
     // One header per list, with a repo label above each repo's rows (even one repo: a PR names no repo otherwise).
     const repoLabel = (id, repo) => div().id(`${id}-repo-${repo}`).px(8).pt(6).h(22).flex_none().text_size(11).text_color(t.dim).child(repo);
+    // A stack's PRs sit together under a "Stack" line, bottom (the one on dev) first, each with its
+    // place ("1/3"); PRs in no stack follow.
+    const stackLabel = (id, s, shown) => h_flex().id(`${id}-stack-${s.number}`).px(8).pt(4).h(20).flex_none().gap(5).items_center()
+      .text_size(11).text_color(ink(t, "accent", paper)).tooltip(`GitHub stack ${s.number}: ${s.size} PRs, merged bottom up with gh stack merge`)
+      .child(svg(ICON("layers")).size(11)).child(`Stack · ${s.size} PRs${shown < s.size ? ` (${shown} here)` : ""}`);
+    const stackRow = (id, withAuthor) => (pr) => h_flex().id(`${id}-in-${pr.url}`).pl(8).gap(0).items_center()
+      .child(div().w(2).self_stretch().my(2).rounded_full().bg(ink(t, "accent", paper)))
+      .child(h_flex().w(26).flex_none().justify_end().text_size(10.5).text_color(t.dim).child(`${pr.stack.at}/${pr.stack.size}`))
+      .child(div().flex_1().min_w(0).child(prRow(id, withAuthor)(pr)));
+    const repoRows = (id, prs, withAuthor) => {
+      const stacks = new Map();
+      for (const p of prs) if (p.stack) stacks.set(p.stack.number, [...(stacks.get(p.stack.number) ?? []), p]);
+      // A stack keeps its merge order inside and sorts by its lowest number among the single PRs.
+      const units = [
+        ...[...stacks.values()].map((group) => ({ number: Math.min(...group.map(numberOf)), group: group.sort((a, b) => a.stack.at - b.stack.at) })),
+        ...prs.filter((p) => !p.stack).map((pr) => ({ number: pr.number, pr })),
+      ];
+      return byNumber(units).flatMap((u) => (u.group
+        ? [stackLabel(id, u.group[0].stack, u.group.length), ...u.group.map(stackRow(id, withAuthor))]
+        : [prRow(id, withAuthor)(u.pr)]));
+    };
     const list = (id, label, prs, tone, withAuthor) => {
       if (!prs.length) return [];
       const repos = [...new Set(prs.map((p) => p.repo))].sort((a, b) => a.localeCompare(b));
@@ -540,13 +683,13 @@ export default class Tasks extends View {
         this.header(t, id, label, prs.length, tone),
         ...(this.folded.has(id) ? [] : repos.flatMap((repo) => [
           repoLabel(id, repo),
-          ...prs.filter((p) => p.repo === repo).map(prRow(id, withAuthor)),
+          ...repoRows(id, prs.filter((p) => p.repo === repo), withAuthor),
         ])),
       ];
     };
     const rows = [
-      ...list("gh-mine", "My PRs", mine, "blue", false),
-      ...list("gh-review", "Review requests", requests, "blocked", true),
+      ...this.zone(t, "gh-mine-zone", list("gh-mine", "My PRs", mine, "blue", false)),
+      ...list("gh-review", "Team PRs", requests, "blocked", true),
     ];
     return this.railFrame(t, snap, "github", "GitHub", null, "mine", rows, "No open PRs or review requests.");
   }
@@ -562,21 +705,22 @@ export default class Tasks extends View {
       div().w(52).flex_none().text_color(t.dim).child(`#${pr.number}`),
       ...(g.id.startsWith("prs-repo-") ? [] : [div().w(120).flex_none().truncate().text_color(t.muted).child(pr.repo)]),
       div().w(96).flex_none().text_color(t.dim).child(pr.ticket ?? ""),
-      div().w(84).flex_none().child(ciBadge(t, pr, true)),
+      h_flex().w(104).flex_none().gap(4).items_center().child(ciBadge(t, pr, true)).when(Boolean(pr.conflicts), (el) => el.child(conflictChip(t, pr))),
       div().w(112).flex_none().child(reviewBadge(t, pr, true)),
       div().w(150).flex_none().child(myReviewBadge(t, pr, true)),
       div().w(90).flex_none().truncate().text_color(pr.author === me ? t.foreground : t.muted).child(pr.author === me ? "you" : pr.author),
       div().flex_1().min_w(0).truncate().text_color(pr.draft ? t.muted : t.foreground).child(pr.title),
-    ], ownMenu(me, pr)) }));
+    ].filter(Boolean), ownMenu(me, pr)) }));
   }
 
   renderBoard(t, snap, cx) {
+    const tabs = boardTabs();
+    this.tab = this.shownTab(this.tab);
     const groups = {
-      jira: () => [],
       prs: () => this.prTabGroups(t, snap, cx),
     }[this.tab]?.() ?? [];
     const prs = this.tab === "prs" ? groups.reduce((n, g) => n + g.items.length, 0) : null;
-    const counts = { jira: snap?.tickets.filter((x) => x.mine).length, prs };
+    const counts = { jira: snap?.tickets.filter((x) => x.mine).length, linear: snap?.linear?.issues?.length, prs };
     const rows = groups.flatMap((g) => [
       this.header(t, g.id, g.label, g.items.length, g.tone),
       ...(this.folded.has(g.id) ? [] : g.items.map(g.draw)),
@@ -586,14 +730,19 @@ export default class Tasks extends View {
     if (this.detail?.kind === "ticket") {
       return frame.child(h_flex().flex_1().min_h(0).child(ticketDrawer(this, t, cx, this.detail.key, { full: true })));
     }
+    if (this.detail?.kind === "linear") return frame.child(h_flex().flex_1().min_h(0).child(linearDrawer(this, t, cx, this.detail.key)));
+    const tickets = this.tab === "jira" || this.tab === "linear";
     return frame
       .child(h_flex().px(18).pt(14).pb(4).flex_none().items_center().gap(10)
         .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Tasks"))
-        .child(div().flex_1().text_size(11.5).text_color(snap?.errors?.length ? ink(t, "blocked", paper) : t.dim)
+        .child(div().id("tasks-status").flex_1().min_w(0).truncate().text_size(11.5).text_color(snap?.errors?.length ? ink(t, "blocked", paper) : t.dim)
+          .when(Boolean(snap?.errors?.length), (el) => el.tooltip(snap.errors.join("\n")))
           .child(snap?.errors?.length ? snap.errors.join("  ·  ") : `Updated ${age(snap)}`))
-        .child(div().text_size(11).text_color(t.dim).child("1-2 tabs · / search · r refresh · Esc")))
-      .child(h_flex().px(14).h(34).flex_none().gap(2).items_center().border_b(1).border_color(t.border)
-        .children(TABS.map(([id, label], i) => h_flex().id(`tab-${id}`).px(10).h(26).gap(6).items_center().rounded(7)
+        .child(div().text_size(11).text_color(t.dim).child(`${tabs.length > 1 ? `1-${tabs.length} tabs · ` : ""}/ search · r refresh · Esc`))
+        .child(this.integrationsButton(t)))
+      .when(Boolean(this.settingsOpen), (el) => el.child(this.integrationsPanel(t, snap)))
+      .when(tabs.length > 0, (el) => el.child(h_flex().px(14).h(34).flex_none().gap(2).items_center().border_b(1).border_color(t.border)
+        .children(tabs.map(([id, label], i) => h_flex().id(`tab-${id}`).px(10).h(26).gap(6).items_center().rounded(7)
           .cursor_pointer().text_color(this.tab === id ? t.foreground : t.muted)
           .when(this.tab === id, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
@@ -601,14 +750,66 @@ export default class Tasks extends View {
           .when(Boolean(TAB_BRAND[id]), (el) => el.child(brand(t, TAB_BRAND[id], 13, t.popover)))
           .child(label)
           .when(counts[id] != null, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(counts[id]))))
-          .tooltip(`${i + 1}`))))
+          .tooltip(`${i + 1}`)))))
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().flex_1().min_w(0).h_full().min_h(0)
-          .when(this.tab === "jira", (el) => el.child(toolbar(this, t, snap)).child(div().flex_1().min_h(0).pt(6).child(jiraBody(this, t, snap))))
-          .when(this.tab === "prs", (el) => el.child(prToolbar(this, t, cx, snap)))
-          .when(this.tab !== "jira", (el) => el.child(v_flex().id("board-list").flex_1().min_h(0).px(10).pb(10).overflow_y_scrollbar()
-            .when(!snap, (el) => el.child(div().p(12).text_color(t.dim).child("Loading Jira and GitHub…")))
+          .when(!tabs.length, (el) => el.child(div().p(24).text_color(t.muted).child("Every integration is off. Turn one on in Integrations, top right.")))
+          .when(this.tab === "jira" && tabs.length > 0, (el) => el.child(toolbar(this, t, snap)).child(div().flex_1().min_h(0).pt(6).child(jiraBody(this, t, snap))))
+          .when(this.tab === "linear" && tabs.length > 0, (el) => el
+            .when(!snap?.linear?.needsKey, (el) => el.child(linearToolbar(this, t, snap)))
+            .child(div().flex_1().min_h(0).pt(6).child(linearBody(this, t, snap))))
+          .when(this.tab === "prs" && tabs.length > 0, (el) => el.child(prToolbar(this, t, cx, snap)))
+          .when(!tickets && tabs.length > 0, (el) => el.child(v_flex().id("board-list").flex_1().min_h(0).px(10).pb(10).overflow_y_scrollbar()
+            .when(!snap, (el) => el.child(div().p(12).text_color(t.dim).child("Loading GitHub…")))
             .children(rows)))));
+  }
+
+  // ---- Integrations: the board header's menu that switches each source on or off ----
+
+  integrationsButton(t) {
+    const open = Boolean(this.settingsOpen);
+    return h_flex().id("integrations-button").h(26).px(8).gap(6).flex_none().items_center().rounded(6).text_size(11.5)
+      .bg(open ? t.selected : t.popover).text_color(open ? t.foreground : t.muted).border_1().border_color(open ? t.accent : t.border)
+      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .role("button").accessibility_label("Integrations: switch GitHub, Jira and Linear on or off")
+      .tooltip("Switch GitHub, Jira and Linear on or off")
+      .on_click((_e, cx) => { this.settingsOpen = !open; cx.notify(); })
+      .child(svg(ICON(open ? "chevron-down" : "chevron-right")).size(11))
+      .child("Integrations");
+  }
+
+  integrationsPanel(t, snap) {
+    const on = integrations();
+    const toggleRow = ([id, label]) => {
+      const active = on[id];
+      return h_flex().id(`int-${id}`).h(30).px(10).gap(8).flex_none().items_center().rounded(8).border_1()
+        .border_color(active ? t.accent : t.border).bg(active ? t.selected : t.popover).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .role("switch").accessibility_label(`${label} ${active ? "on" : "off"}`)
+        .on_click((_e, cx) => {
+          setEnabled(id, !active);
+          this.reload(cx);
+        })
+        .child(brand(t, id, 14, active ? t.selected : t.popover))
+        .child(div().text_size(12.5).text_color(active ? t.foreground : t.muted).child(label))
+        // The switch: a track with a knob, filled when on.
+        .child(h_flex().w(30).h(16).p(2).flex_none().rounded(8).bg(active ? t.accent : t.raised).border_1().border_color(active ? t.accent : t.input)
+          .when(active, (el) => el.justify_end())
+          .child(div().size(10).rounded(5).bg(active ? onFill(t, t.accent) : t.muted)))
+        .child(div().w(22).text_size(11).text_color(active ? t.foreground : t.dim).child(active ? "On" : "Off"));
+    };
+    const keyRow = on.linear && snap?.linear && !snap.linear.needsKey;
+    return v_flex().px(18).py(10).gap(8).flex_none().border_b(1).border_color(t.border).bg(t.surface)
+      .child(h_flex().gap(8).items_center()
+        .child(div().text_size(11.5).text_color(t.dim).mr(4).child("Sources"))
+        .children(INTEGRATIONS.map(toggleRow))
+        .child(div().flex_1())
+        .when(keyRow, (el) => el.child(div().id("linear-key-toggle").text_size(11.5).text_color(t.muted).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => { this.linearKeyOpen = !this.linearKeyOpen; cx.notify(); })
+          .child(this.linearKeyOpen ? "Hide Linear key" : "Replace Linear API key…"))))
+      .child(div().text_size(11).text_color(t.dim).child("A source that is off is not fetched, and its tab, panel and rail lists are hidden. The choice is saved."))
+      .when(keyRow && Boolean(this.linearKeyOpen), (el) => el.child(keyForm(this, t, { replacing: true })));
   }
 
   // The board's root: focus, keys and size. The size sets the ticket drawer's width.
@@ -617,15 +818,17 @@ export default class Tasks extends View {
     return v_flex().id("tasks-board").track_focus(this.handle).size_full().min_h(0).bg(t.popover).text_size(13)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .on_key_down((e, cx) => {
-        const i = ["1", "2"].indexOf(e.key);
+        const tabs = boardTabs();
+        const i = ["1", "2", "3"].slice(0, tabs.length).indexOf(e.key);
         if (e.key === "escape" && this.searchFocused) this.handle.focus();
         else if (this.searchFocused) return;
         else if (e.key === "escape" && this.detail) this.detail = null;
         else if (e.key === "escape") close();
         else if (this.detail?.kind === "pr") return;
         else if (e.key === "/" && this.tab === "prs") this.prSearch.focus();
-        else if (e.key === "/") { this.tab = "jira"; this.search.focus(); }
-        else if (i >= 0) this.tab = TABS[i][0];
+        else if (e.key === "/" && this.tab === "linear") this.linearSearch.focus();
+        else if (e.key === "/" && this.tab === "jira") this.search.focus();
+        else if (i >= 0) this.tab = tabs[i][0];
         else if (e.key === "r") this.reload(cx);
         else return;
         cx.stop_propagation();
@@ -698,6 +901,10 @@ export default class Tasks extends View {
     paper = this.rail ? t.chrome : t.popover;
     if (!this.rail) return this.renderBoard(t, snap, cx);
     const side = props()?.rail;
-    return side === "jira" ? this.renderJiraRail(t, snap) : side === "github" ? this.renderGithubRail(t, snap) : this.renderRail(t, snap);
+    const on = integrations();
+    if (side === "linear") return on.linear ? this.renderLinearRail(t, snap) : this.offRail(t, "linear", "Linear");
+    if (side === "jira") return on.jira ? this.renderJiraRail(t, snap) : this.offRail(t, "jira", "Jira");
+    if (side === "github") return on.github ? this.renderGithubRail(t, snap) : this.offRail(t, "github", "GitHub");
+    return this.renderRail(t, snap);
   }
 }

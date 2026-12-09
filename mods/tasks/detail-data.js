@@ -141,7 +141,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number title body bodyHTML state isDraft url additions deletions changedFiles
-      baseRefName headRefName updatedAt reviewDecision
+      baseRefName headRefName updatedAt reviewDecision mergeable
       author { login }
       latestReviews(first: 50) { nodes { author { login } state body bodyHTML submittedAt } }
       reviewRequests(first: 50) { nodes { requestedReviewer {

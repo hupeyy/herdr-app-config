@@ -240,6 +240,8 @@ export function prPage(view, t, cx, url) {
       }), { primary: true, icon: "chevron-right" })))
     .child(h_flex().gap(8).items_center().text_size(12)
       .child(pill(t, state[0], state[1]))
+      .when(pr.state === "OPEN" && pr.mergeable === "CONFLICTING", (el) => el.child(pill(t, "Conflicts", "blocked")
+        .id("pr-conflicts").tooltip("Merge conflicts with the base branch: rebase or merge it before it can merge")))
       .child(div().font_medium().text_color(t.foreground).child(pr.author?.login ?? ""))
       .child(div().px(6).h(20).flex().items_center().rounded(5).bg(t.raised).text_color(t.muted).child(pr.baseRefName))
       .child(div().text_color(t.dim).child("←"))
@@ -404,8 +406,7 @@ function filesTab(view, t, cx, pr, url) {
   const threadItem = ({ thread: th, lines }) => div().h(lines.length * THREAD_LINE + 22).flex_none().pl(100).py(4)
     .child(v_flex().id(`thd-${th.id}`).w(THREAD_COLS * 7 + 24).h(lines.length * THREAD_LINE + 14).px(12).py(7).rounded(6)
       .bg(t.surface).border_1().border_color(th.isResolved ? t.border : ink(t, "working", t.surface))
-      .when(th.isResolved, (el) => el.cursor_pointer().tooltip(view.openThread.has(th.id) ? "Collapse" : "Show this resolved thread")
-        .on_click((_e, cx) => { if (view.openThread.has(th.id)) view.openThread.delete(th.id); else view.openThread.add(th.id); cx.notify(); }))
+      .when(th.isResolved, (el) => el.cursor_pointer())
       .children(lines.map((l) => LINE[l.kind](div().h(THREAD_LINE).flex_none().whitespace_nowrap().overflow_hidden()
         .child(l.kind === "del" ? `- ${l.text}` : l.kind === "add" ? `+ ${l.text}` : l.text || " "), th))));
   const row = (item) => (item.thread ? threadItem(item) : diffRow(item));
@@ -418,6 +419,17 @@ function filesTab(view, t, cx, pr, url) {
       .child(div().w(12).flex_none().text_color(kind === "+" ? ink(t, "done", t.background) : kind === "-" ? ink(t, "blocked", t.background) : t.dim).child(kind === " " ? "" : kind))
       .child(div().flex_1().min_w(0).whitespace_nowrap().child(text));
 
+  // The list keeps its scroll offset under its id; one id per file stops a long file's offset
+  // leaving a shorter file blank until scrolled.
+  const listId = `pr-diff:${pr.url}:${open?.path ?? ""}`;
+  // Handlers throw inside the row renderer, so a resolved thread opens through the list's click.
+  const diffKey = (i) => (view.diffRows[i]?.thread ? `t:${view.diffRows[i].thread.id}` : String(i));
+  const toggleThread = (key, cx) => {
+    const th = key.startsWith("t:") && (pr.threads ?? []).find((x) => x.id === key.slice(2));
+    if (!th?.isResolved) return;
+    if (view.openThread.has(th.id)) view.openThread.delete(th.id); else view.openThread.add(th.id);
+    cx.notify();
+  };
   const diff = v_flex().flex_1().min_w(0).h_full().min_h(0).bg(t.background)
     .when(Boolean(open), (el) => el.child(h_flex().px(12).h(34).flex_none().items_center().gap(8).border_b(1).border_color(t.border).text_size(12)
       .child(div().flex_1().truncate().text_color(t.foreground).child(open.path))
@@ -425,9 +437,10 @@ function filesTab(view, t, cx, pr, url) {
     .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(11.5).text_color(t.foreground)
       .child(div().id("pr-diff-x").size_full().overflow_x_scrollbar()
         .child(div().w_full().min_w(view.diffWidth ?? 600).h_full()
-          .child(v_virtual_list("pr-diff", (view.diffRows ?? []).length, view.diffSizes ?? 20, (i) => String(i),
-            (range) => (view.diffRows ?? []).slice(range.start, range.end).map(row)).size_full())))
-      .child(Scrollbar.vertical("pr-diff").viewport_from_layout().absolute().inset_0()));
+          .child(v_virtual_list(listId, (view.diffRows ?? []).length, view.diffSizes ?? 20, diffKey,
+            (range) => (view.diffRows ?? []).slice(range.start, range.end).map(row)).size_full()
+            .on_item_click(toggleThread))))
+      .child(Scrollbar.vertical(listId).viewport_from_layout().absolute().inset_0()));
 
   return h_flex().size_full().min_h(0).child(list).child(diff);
 }
