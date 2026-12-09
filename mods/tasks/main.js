@@ -656,7 +656,6 @@ export default class Tasks extends View {
       conflictChip(t, pr),
       div().flex_none().text_color(pr.branch === branch ? ink(t, "accent", paper) : t.dim).child(`#${pr.number}`),
       div().flex_1().min_w(0).truncate().text_color(pr.draft ? t.muted : t.foreground).tooltip(`${pr.repo} #${pr.number}  ${pr.title}`).child(pr.title),
-      ...labelChips(t, pr.labels, 3, `${prefix}-${pr.url}`),
       ...(withAuthor ? [div().flex_none().max_w(90).truncate().text_color(t.muted).child(pr.author)] : []),
       ...(withAuthor ? [myReviewBadge(t, pr, "glyph")] : []),
       reviewBadge(t, pr),
@@ -718,6 +717,7 @@ export default class Tasks extends View {
       div().w(150).flex_none().child(myReviewBadge(t, pr, true)),
       div().w(90).flex_none().truncate().text_color(pr.author === me ? t.foreground : t.muted).child(pr.author === me ? "you" : pr.author),
       div().flex_1().min_w(0).truncate().text_color(pr.draft ? t.muted : t.foreground).child(pr.title),
+      h_flex().flex_none().gap(4).items_center().children(labelChips(t, pr.labels, 3, `pr-${pr.url}`)),
     ].filter(Boolean), ownMenu(me, pr)) }));
   }
 
