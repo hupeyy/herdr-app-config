@@ -194,6 +194,13 @@ export default class Tasks extends View {
       this.comment = TextareaState.new({ placeholder: "Add a Jira comment…", rows: 3 });
       this.comment.on("focus", (_e, cx) => { this.searchFocused = true; cx.notify(); });
       this.comment.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
+      // The PR page's review boxes: a PR comment, a line comment or thread reply, and the review summary.
+      for (const [field, placeholder] of [["ghComment", "Comment on this pull request (markdown)…"],
+        ["ghLine", "Leave a comment (markdown)…"], ["ghReview", "Review summary (optional)…"]]) {
+        this[field] = TextareaState.new({ placeholder, rows: 3 });
+        this[field].on("focus", (_e, cx) => { this.searchFocused = true; cx.notify(); });
+        this[field].on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
+      }
       // Detail views: a ticket drawer or a PR page. The rail opens the board straight onto one.
       this.details = new Map();
       // A request younger than a few seconds is the click that opened this board.

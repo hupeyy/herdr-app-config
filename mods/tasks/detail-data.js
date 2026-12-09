@@ -140,7 +140,7 @@ const PR_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number title body bodyHTML state isDraft url additions deletions changedFiles
+      id headRefOid number title body bodyHTML state isDraft url additions deletions changedFiles
       baseRefName headRefName updatedAt reviewDecision mergeable
       author { login }
       latestReviews(first: 50) { nodes { author { login } state body bodyHTML submittedAt } }
@@ -148,9 +148,11 @@ query($owner: String!, $name: String!, $number: Int!) {
         ... on User { login } ... on Team { name slug } ... on Bot { login } ... on Mannequin { login } } } }
       comments(first: 100) { nodes { author { login } body bodyHTML createdAt } }
       reviewThreads(first: 100) { nodes {
-        isResolved isOutdated path line startLine originalLine originalStartLine diffSide
-        comments(first: 50) { nodes { author { login } body bodyHTML createdAt diffHunk } } } }
-      files(first: 100) { nodes { path additions deletions } }
+        id isResolved isOutdated path line startLine originalLine originalStartLine diffSide viewerCanResolve viewerCanUnresolve
+        comments(first: 50) { nodes { id state author { login } body bodyHTML createdAt diffHunk } } } }
+      reviews(first: 1, states: PENDING) { nodes { id
+        comments(first: 100) { nodes { id path line startLine originalLine body createdAt diffHunk author { login } } } } }
+      files(first: 100) { nodes { path additions deletions viewerViewedState } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
         ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } }
         ... on StatusContext { context state targetUrl }
@@ -178,11 +180,62 @@ export async function fetchPr(url) {
     latestReviews: pr.latestReviews.nodes,
     reviewRequests: pr.reviewRequests.nodes.map((n) => n.requestedReviewer).filter(Boolean),
     comments: pr.comments.nodes,
-    threads: pr.reviewThreads.nodes.map((th, i) => ({ ...th, id: `th${i}`, comments: th.comments.nodes })),
+    // Comments of my pending review are drafts (pending below), not part of the conversation yet.
+    threads: pr.reviewThreads.nodes
+      .map((th, i) => ({ ...th, gid: th.id, id: `th${i}`, comments: th.comments.nodes.filter((c) => c.state !== "PENDING") }))
+      .filter((th) => th.comments.length),
+    pending: pendingOf(pr.reviews.nodes[0]),
     files: pr.files.nodes,
     statusCheckRollup: contexts.map((c) => ({ ...c, workflowName: c.checkSuite?.workflowRun?.workflow?.name ?? "" })),
     images: texts.flatMap((x) => trackImages("github", x.body, x.bodyHTML)),
   };
+}
+
+// My unsubmitted review on the PR (GitHub keeps one per person), its comments drawn like threads.
+function pendingOf(review) {
+  if (!review) return null;
+  const drafts = review.comments.nodes.map((c, i) => ({
+    id: `pd${i}`, gid: c.id, pending: true, path: c.path, line: c.line ?? c.originalLine, startLine: c.startLine,
+    diffSide: "RIGHT", isResolved: false, isOutdated: c.line == null, comments: [c],
+  }));
+  return { id: review.id, drafts };
+}
+
+// ---- GitHub review actions: each one a GraphQL mutation; the page refetches after it ----
+
+const mutate = (field, input) => graphql(`mutation($input: ${field[0].toUpperCase()}${field.slice(1)}Input!) { ${field}(input: $input) { clientMutationId } }`, { input });
+
+export const commentOnPr = (pr, body) => mutate("addComment", { subjectId: pr.id, body });
+export const replyToThread = (thread, body) => mutate("addPullRequestReviewThreadReply", { pullRequestReviewThreadId: thread.gid, body });
+export const setResolved = (thread, resolved) => mutate(resolved ? "resolveReviewThread" : "unresolveReviewThread", { threadId: thread.gid });
+export const setViewed = (pr, path, viewed) => mutate(viewed ? "markFileAsViewed" : "unmarkFileAsViewed", { pullRequestId: pr.id, path });
+export const deleteDraft = (draft) => mutate("deletePullRequestReviewComment", { id: draft.gid });
+
+// A line comment: `target` is { path, line, startLine?, side }. Into my pending review (made when
+// there is none), or with `now`, posted at once as a one-comment review.
+export async function commentOnLine(pr, target, body, { now = false } = {}) {
+  const thread = { path: target.path, line: target.line, side: target.side, body,
+    ...(target.startLine != null && target.startLine !== target.line ? { startLine: target.startLine, startSide: target.side } : {}) };
+  if (now) {
+    if (pr.pending) throw new Error("You have a pending review: add the comment to it, then submit the review");
+    return mutate("addPullRequestReview", { pullRequestId: pr.id, commitOID: pr.headRefOid, event: "COMMENT", threads: [thread] });
+  }
+  let reviewId = pr.pending?.id;
+  if (!reviewId) {
+    const r = await graphql(`mutation($input: AddPullRequestReviewInput!) { addPullRequestReview(input: $input) { pullRequestReview { id } } }`,
+      { input: { pullRequestId: pr.id, commitOID: pr.headRefOid } });
+    reviewId = r.addPullRequestReview.pullRequestReview.id;
+  }
+  // GitHub answers a line outside the diff with thread: null and no error.
+  const r = await graphql(`mutation($input: AddPullRequestReviewThreadInput!) { addPullRequestReviewThread(input: $input) { thread { id } } }`,
+    { input: { pullRequestReviewId: reviewId, ...thread } });
+  if (!r.addPullRequestReviewThread.thread) throw new Error(`GitHub did not take a comment on ${target.path} line ${target.line}: it must be a line in the diff`);
+}
+
+// Submits my pending review, or a new one: event COMMENT, APPROVE or REQUEST_CHANGES.
+export function submitReview(pr, event, body) {
+  if (pr.pending) return mutate("submitPullRequestReview", { pullRequestReviewId: pr.pending.id, event, ...(body ? { body } : {}) });
+  return mutate("addPullRequestReview", { pullRequestId: pr.id, commitOID: pr.headRefOid, event, ...(body ? { body } : {}) });
 }
 
 // The PR's diff, split per file. A file's text is capped so a generated file cannot stall the UI.
@@ -267,7 +320,7 @@ function wrap(text, cols) {
 export function threadLines(thread, open, cols) {
   const first = thread.comments[0];
   const where = thread.line ?? thread.originalLine;
-  const tag = [thread.isResolved && "Resolved", thread.isOutdated && "Outdated"].filter(Boolean).join(" · ");
+  const tag = [thread.pending && "Pending", thread.isResolved && "Resolved", thread.isOutdated && "Outdated"].filter(Boolean).join(" · ");
   const head = `${tag ? `${tag} · ` : ""}${thread.comments.length} comment${thread.comments.length === 1 ? "" : "s"}${where != null ? ` on line ${where}` : ""}`;
   if (thread.isResolved && !open) {
     const peek = splitSuggestion(first?.body).text.split("\n")[0] ?? "";
