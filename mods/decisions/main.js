@@ -3,9 +3,25 @@
 // `hx decide answer`, which saves it and sends it to the agent that acts on it.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, home, appHome, theme, watchFolder, readTextFile, setShared, checking, props, run, settings } from "herdr";
+import { exec, home, appHome, theme, watchFolder, readTextFile, shared, setShared, checking, props, run, settings } from "herdr";
 import { fold, groups, isOpen, undelivered } from "./store.js";
-import { jiraKey, fetchTicket, JIRA_TTL } from "./jira.js";
+import { jiraKey, fetchTicket, JIRA_TTL, LINEAR_KEY, linearUrl } from "./jira.js";
+
+// The PRs and tickets a decision names (its ticket, its text): chips that open them in Tasks.
+const GH_ORG = "ripplepoint"; // the owner of a PR written as "repo#70"
+function linksIn(r) {
+  const text = `${r.ticket ?? ""} ${r.decision} ${r.context}`;
+  const prs = new Map(), keys = new Set();
+  for (const m of text.matchAll(/https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/g)) prs.set(`${m[2]}#${m[3]}`, m[0]);
+  for (const m of text.replace(/https?:\/\/\S+/g, " ").matchAll(/(?<![\w/])([A-Za-z][\w.-]*)#(\d+)\b/g)) {
+    if (!prs.has(`${m[1]}#${m[2]}`)) prs.set(`${m[1]}#${m[2]}`, `https://github.com/${GH_ORG}/${m[1]}/pull/${m[2]}`);
+  }
+  for (const m of text.replace(/https?:\/\/\S+/g, " ").matchAll(/\b[A-Z][A-Z0-9]+-\d+\b/g)) keys.add(m[0]);
+  return [
+    ...[...keys].map((key) => ({ label: key, target: { kind: "ticket", key } })),
+    ...[...prs].map(([label, url]) => ({ label, target: { kind: "pr", url } })),
+  ];
+}
 
 const WIDE = 720; // below this the four columns stack as a card
 const FILTERS = [["open", "Open"], ["answered", "Answered"], ["withdrawn", "Withdrawn"], ["all", "All"]];
@@ -66,7 +82,7 @@ export default class Decisions extends View {
   // Runs beside the table and never blocks it: a group shows its bare key until Jira answers,
   // and keeps the last good summary when a later read fails.
   refreshJira(cx) {
-    const keys = [...new Set(this.records.map((r) => jiraKey(r.ticket)).filter(Boolean))]
+    const keys = [...new Set(this.records.map((r) => jiraKey(r.ticket)).filter((k) => k && !LINEAR_KEY.test(k)))]
       .filter((key) => Date.now() - (this.jira[key]?.at ?? 0) >= JIRA_TTL);
     if (!keys.length) return;
     for (const key of keys) this.jira[key] = { ...this.jira[key], at: Date.now() };
@@ -80,23 +96,38 @@ export default class Decisions extends View {
     });
   }
 
-  // A herdr browser tab; the system browser when that fails.
-  openTicket(url, cx) {
+  openTicket(key, url, cx) {
+    const linear = LINEAR_KEY.test(key);
+    this.openInTasks({ kind: linear ? "linear" : "ticket", key: key.toUpperCase().replace(/^RIP-/, "RPT-"), url }, url, cx);
+  }
+
+  // A ticket, issue or PR as a tab in the Tasks board, as the Reader opens links; a browser tab
+  // when Tasks is missing or has Linear turned off.
+  openInTasks(target, url, cx) {
     cx.spawn(async (cx) => {
+      const tasks = await readTextFile(`${appHome()}/mods/tasks/mod.json`).then(() => true, () => false);
+      if (tasks && !(target.kind === "linear" && shared("tasks.integrations")?.linear === false)) {
+        const open = Date.now() - (shared("tasks.board")?.at ?? 0) < 40000; // the board's lease
+        setShared("tasks.request", { target, at: Date.now() });
+        if (!open) run("mod.open", { name: "tasks" });
+        return;
+      }
+      if (!url) return;
       const r = await exec("node", [`${appHome()}/hx/hx.mjs`, "browser", "open", url, "--show"], { timeout: 20000 }).catch(() => null);
       if (r?.code !== 0) cx.open_url(url);
     });
   }
 
   groupHead(t, g) {
-    const key = jiraKey(g.ticket), j = key ? this.jira[key] : null;
+    // A Linear key links straight to Linear: no summary or status, since only Jira is read here.
+    const key = jiraKey(g.ticket), j = !key ? null : LINEAR_KEY.test(key) ? { url: linearUrl(key), summary: "" } : this.jira[key];
     const count = div().flex_none().text_size(10.5).text_color(t.dim).child(`${g.rows.length} decision${g.rows.length === 1 ? "" : "s"}`);
     const name = div().flex_none().text_size(12).font_semibold().text_color(t.foreground).child(g.ticket);
     if (!j?.url) return h_flex().px(4).gap(6).items_center().child(name).child(count);
     const color = j.category === "done" ? t.done : j.category === "indeterminate" ? t.working : t.muted;
     return h_flex().px(4).gap(6).items_center().min_w(0)
       .child(name.id(`jira-${key}`).text_color(t.accent).cursor_pointer().hover((s) => s.underline())
-        .tooltip(`Open ${j.url}`).on_click((_e, cx) => this.openTicket(j.url, cx)))
+        .tooltip(`Open ${key} in Tasks`).on_click((_e, cx) => this.openTicket(key, j.url, cx)))
       .child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(j.summary))
       .when(Boolean(j.status), (el) => el.child(this.tag(t, j.status, color)))
       .child(count);
@@ -227,7 +258,14 @@ export default class Decisions extends View {
     const decision = v_flex().gap(4).min_w(0)
       .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(r.decision))
       .child(this.meta(t, r));
-    const context = div().min_w(0).text_size(12.5).text_color(t.foreground).child(r.context);
+    const links = linksIn(r);
+    const context = v_flex().gap(6).min_w(0)
+      .child(div().text_size(12.5).text_color(t.foreground).child(r.context))
+      .when(links.length > 0, (el) => el.child(h_flex().gap(5).flex_wrap().children(links.map((l) => div().id(`link-${r.id}-${l.label}`)
+        .px(7).h(20).flex().items_center().rounded(5).bg(t.selected).text_size(11.5).text_color(t.accent).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).tooltip(`Open ${l.label} in Tasks`)
+        .on_click((_e, cx) => (l.target.kind === "pr" ? this.openInTasks(l.target, l.target.url, cx) : this.openTicket(l.target.key, this.jira[l.target.key]?.url ?? (LINEAR_KEY.test(l.target.key) ? linearUrl(l.target.key) : ""), cx)))
+        .child(l.label)))));
     const base = div().id(`row-${r.id}`).w_full().p(8).rounded(8).bg(t.surface).border(1)
       .border_color(undelivered(r) ? t.blocked : t.border);
     if (wide) {

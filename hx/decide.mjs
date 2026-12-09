@@ -17,11 +17,20 @@ const LOCK_STALE_MS = 10000; // a writer holds the lock for milliseconds; older 
 
 export const DECIDE_USAGE = `Decisions for Alex (one store, shown in the Decisions panel; answers go back to the asker)
   hx decide add --decision "<one line>" --context "<plain words>" --suggestion "<answer>"
+                                       context: plain language Alex can decide from in a minute: what is
+                                       going on, and what each option means for Alex or the users (cost,
+                                       risk, can it be undone). Under ~90 words, everyday words, no code
+                                       names, file paths, commits, flags or unexplained acronyms. add
+                                       warns on stderr when it reads as technical: edit it then.
+                                       suggestion: one answer Alex can take as is (one of the --option
+                                       values when given), not a list of choices. add refuses one that
+                                       matches no --option. The why goes in --reason.
                 [--reason "<why>"] [--ticket <KEY>] [--option <A> --option <B> ...]
                 [--owner manager] [--command "<exact command for Alex>"] [--asker <target>]
                                        prints the id (D-n). The asker is your own pane unless --asker
   hx decide list [--open] [--ticket <KEY>] [--json]
   hx decide show <D-n> [--json]
+  hx decide edit <D-n> [--context "<plain words>"] [--suggestion "<answer>" [--reason "<why>"]]
   hx decide answer <D-n> <text> [--by <name>] [--more | --final]
                                        records it, then sends it to the owner (the asker, or the
                                        manager when the asker's pane is gone). A text that asks for
@@ -168,6 +177,40 @@ const deliveryText = (d) => (d.ok ? `sent to ${d.name ?? d.to}${d.fallback ? ` (
 
 // ---- output ----
 
+const PLAIN_WORDS = 90;
+// Why a context reads as technical, for the warning on add and edit. Alex asked (2026-12-08) for
+// contexts he can decide from without decoding the code behind them.
+export function technicalBits(text) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const found = (re) => [...new Set(text.match(re) ?? [])].slice(0, 3);
+  const bits = [];
+  if (words.length > PLAIN_WORDS) bits.push(`${words.length} words (keep it under ${PLAIN_WORDS})`);
+  const checks = [
+    ["code names", /\b[a-z]+(?:[A-Z][a-z0-9]+){2,}\b|\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+){2,}\b|\b[A-Za-z]\w*\.[A-Z]\w+|\b\w+\(\)/g],
+    ["file paths", /(?:^|\s)[~.]?\/[\w.-]+(?:\/[\w.-]+)*|\b[\w./-]+\.(?:cs|ts|js|mjs|json|ya?ml|sql|md|sh|py|html|scss|csproj)\b/g],
+    ["commit hashes", /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g],
+    ["flags or code", /(?:^|\s)--[a-z][\w-]*|`[^`]+`/g],
+  ];
+  for (const [name, re] of checks) { const hit = found(re); if (hit.length) bits.push(`${name}: ${hit.map((x) => x.trim()).join(", ")}`); }
+  return bits;
+}
+function warnIfTechnical(id, context) {
+  const bits = technicalBits(context);
+  if (!bits.length) return;
+  process.stderr.write(`hx decide: ${id}'s context reads as technical (${bits.join("; ")}). Alex decides from plain language: say what is going on and what each option means for Alex or the users, in everyday words. Rewrite it with: hx decide edit ${id} --context "..."\n`);
+}
+
+// A suggestion is the one answer "Take suggestion" sends. With options it must be one of them;
+// without, a list of choices ("A, B or C") is a menu, not an answer.
+function checkSuggestion(answer, options) {
+  if (options.length && !options.some((o) => o.toLowerCase() === answer.toLowerCase())) {
+    throw new Error(`--suggestion "${answer}" is none of the --option values (${options.join(" | ")}). Suggest the one you would pick, word for word; the why goes in --reason`);
+  }
+  if (!options.length && (/(?:,|\bor\b).*\bor\b|\bor ask\b|^answer\b/i.test(answer) || answer.split(/\s+/).length > 15)) {
+    process.stderr.write(`hx decide: the suggestion "${answer}" reads as a list of choices, not one answer. "Take suggestion" sends it as the answer: name the one you would pick, put the why in --reason, and the choices in --option.\n`);
+  }
+}
+
 const print = (opt, data, text) => process.stdout.write(`${opt.json ? JSON.stringify(data, null, 2) : text}\n`);
 const suggestionText = (s) => (s ? `${s.answer}${s.reason ? ` (${s.reason})` : ""}` : "-");
 
@@ -227,7 +270,9 @@ export function decide(argv, hx) {
       command: opt.command?.trim() || null,
       owner, asker: askerOf(hx, opt),
     };
+    checkSuggestion(fields.suggestion.answer, fields.options);
     const e = append((records) => ({ ev: "add", id: nextId(records), ...fields }));
+    warnIfTechnical(e.id, fields.context);
     return print(opt, { id: e.id }, e.id);
   }
 
@@ -291,9 +336,16 @@ export function decide(argv, hx) {
   }
 
   if (sub === "edit") {
-    const context = need(opt.context, "--context").trim();
-    const e = append((records) => ({ ev: "edit", id: get(records, need(rest[0], "an id")).id, context }));
-    return print(opt, { id: e.id }, `updated the context of ${e.id}`);
+    if (!opt.context && !opt.suggestion) throw new Error("hx decide edit needs --context or --suggestion");
+    const context = opt.context?.trim() || undefined;
+    const suggestion = opt.suggestion ? { answer: oneLine(opt.suggestion), reason: oneLine(opt.reason) } : undefined;
+    const e = append((records) => {
+      const r = get(records, need(rest[0], "an id"));
+      if (suggestion) checkSuggestion(suggestion.answer, r.options ?? []);
+      return { ev: "edit", id: r.id, context, suggestion };
+    });
+    if (context) warnIfTechnical(e.id, context);
+    return print(opt, { id: e.id }, `updated ${[context && "the context", suggestion && "the suggestion"].filter(Boolean).join(" and ")} of ${e.id}`);
   }
 
   throw new Error(`unknown: hx decide ${sub} (hx help)`);

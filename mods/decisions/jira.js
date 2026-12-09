@@ -6,6 +6,10 @@ import { home, readTextFile } from "herdr";
 export const JIRA_TTL = 10 * 60 * 1000;
 
 // "RIPPLE-4710" in a ticket label; null for groups that are not Jira tickets (LOCAL-CI, No ticket).
+// RipplePoint's tickets live in Linear (team RPT, was RIP: Linear redirects the old keys); RIPPLE-<n> stays on Jira.
+export const LINEAR_KEY = /^(RPT|RIP)-\d+$/i;
+export const linearUrl = (key) => `https://linear.app/ripplepoint/issue/${key.toUpperCase().replace(/^RIP-/, "RPT-")}`;
+
 export const jiraKey = (ticket) => String(ticket ?? "").match(/\b[A-Z][A-Z0-9]+-\d+\b/)?.[0] ?? null;
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

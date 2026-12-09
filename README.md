@@ -110,7 +110,7 @@ goes to the agent that acts on it.
 
 ```sh
 hx decide add --ticket RIPPLE-4710 --decision "Rebase or merge dev in?" \
-  --context "What it is, why it matters, what each option leads to, cost, how reversible." \
+  --context "Plain words: what is going on, what each option means for Alex or the users." \
   --suggestion Merge --reason "keeps the review threads" --option Rebase --option Merge
                                    # prints D-n. --owner manager: the manager acts on the answer.
                                    # --command "<cmd>": an exact command Alex must run (Copy button).
@@ -134,7 +134,8 @@ hx decide edit D-3 --context "..."               # context only
   (`HX_DECIDE_MANAGER` names another target). A failed send (a blocked agent) is recorded; the
   row stays in the Open view with Retry. The answer itself is saved before any send.
 - **Jira context:** a group whose ticket holds a Jira key (`RIPPLE-4710`) shows the ticket's summary
-  and status, and the key opens the ticket in a herdr browser tab. The panel reads Jira with the
+  and status, and the key (Jira or Linear) opens the ticket's tab in the Tasks board (a herdr
+  browser tab when the tasks mod is missing). The panel reads Jira with the
   jiratui credentials, at most once per key in 10 minutes, and shows the bare key when Jira fails.
 - **Questions:** an answer that asks for more ("explain ...", "what/why/how ...", ends with `?`,
   the panel's Need more context button, or `--more`) does not close the decision. It gets status

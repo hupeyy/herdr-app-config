@@ -35,7 +35,7 @@ export function fold(text) {
       r.questions.push({ text: r.answer, at: r.answered_at, by: r.answered_by });
       Object.assign(r, { status: "question", answer: null, answered_at: null, answered_by: null, delivery: null });
     } else if (e.ev === "withdraw" && isOpen(r)) Object.assign(r, { status: "withdrawn", withdrawn_reason: e.reason ?? "", answered_at: e.at });
-    else if (e.ev === "edit") r.context = e.context;
+    else if (e.ev === "edit") { if (e.context) r.context = e.context; if (e.suggestion) r.suggestion = e.suggestion; }
     else if (e.ev === "delivery" && r.status === (e.of ?? "answered")) r.delivery = { to: e.to, name: e.name ?? null, ok: e.ok, error: e.error ?? null, fallback: e.fallback ?? null, at: e.at };
     else if (e.ev === "link") {
       const other = byId.get(e.to);
@@ -55,7 +55,8 @@ export const isOpen = (r) => r.status === "open" || r.status === "question";
 // An answer or question that never reached its owner still needs someone, so it counts as waiting.
 export const undelivered = (r) => r.status !== "withdrawn" && r.delivery?.ok === false;
 
-// A view only: records grouped by ticket, the group with the newest record first, rows by number.
+// A view only: records grouped by ticket, first in first out: the group whose oldest record came
+// first leads, rows by number.
 export function groups(records) {
   const byTicket = new Map();
   for (const r of records) {
@@ -64,6 +65,6 @@ export function groups(records) {
     byTicket.get(key).push(r);
   }
   return [...byTicket.entries()]
-    .map(([ticket, rows]) => ({ ticket, rows: rows.sort((a, b) => idNumber(a.id) - idNumber(b.id)), newest: rows.reduce((m, r) => (r.created_at > m ? r.created_at : m), "") }))
-    .sort((a, b) => (a.newest < b.newest ? 1 : a.newest > b.newest ? -1 : 0));
+    .map(([ticket, rows]) => ({ ticket, rows: rows.sort((a, b) => idNumber(a.id) - idNumber(b.id)), oldest: rows[0]?.created_at ?? "" }))
+    .sort((a, b) => (a.oldest < b.oldest ? -1 : a.oldest > b.oldest ? 1 : 0));
 }
