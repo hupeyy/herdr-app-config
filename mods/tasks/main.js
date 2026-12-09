@@ -431,7 +431,6 @@ export default class Tasks extends View {
     const prRow = (pr, prefix) => this.row(t, `${prefix}-${pr.url}`, { kind: "pr", url: pr.url }, [
       div().flex_none().text_color(t.dim).child(`#${pr.number}`),
       div().flex_1().min_w(0).truncate().text_color(t.foreground).child(pr.title),
-      ...labelChips(t, pr.labels, 1, `${prefix}-${pr.url}`),
       conflictChip(t, pr),
       ciBadge(t, pr, false),
     ].filter(Boolean));
