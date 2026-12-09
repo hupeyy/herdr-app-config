@@ -5,10 +5,11 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, HoverCard } from "gpui-base";
-import { spaces, agents, terminals, panes, run, theme, shared, setShared, setAgentOrder, knownAgents, props, openOverlay, closeOverlay, exec, home, appHome, readTextFile, writeTextFile, playSound, settings } from "herdr";
+import { spaces, agents, terminals, panes, run, theme, shared, setShared, setAgentOrder, knownAgents, props, openOverlay, closeOverlay, exec, home, appHome, readTextFile, writeTextFile, playSound, settings, watchFolder } from "herdr";
 import { fileIcon, isLight } from "./file-icons/icons.js";
 import { NAMES, nameOf, ICON_LAST, iconBox } from "./pokemon-names.js";
 import { loadSprite, VERSION as SPRITE_VERSION } from "./pokemon-sprites.js";
+import { flowsOf, flowBars } from "./flows.js";
 
 // ---- A Pokémon per dev workspace, after mathieucroset/herdr-pokemon-agents (MIT) ----
 // Its menu icons (PokeAPI, gen VII, 40x30) are downloaded on first use into the herdr-app home;
@@ -37,6 +38,7 @@ const rollupStatus = (statuses) => statuses.filter((s) => s in STATUS_RANK).sort
 // The Edit dialog's Update sprites (space-new) and its progress (loadSprites).
 const SPRITE_REFRESH = "sprites.refresh";
 const SPRITE_PROGRESS = "sprites.progress";
+const CLEARED = "space.cleared"; // { spaceId: { tickets: [key], prs: [url] } }: buttons cleared by hand
 const SPRITE_RETRY_MS = 5 * 60 * 1000; // after a sprite download failed on the network (loadSprites)
 const FALLBACK_SOUND = "sounds/windows-notify.mp3"; // for a Pokémon with no cry (watchCries)
 const POKEMON_BATCH = 150; // files per curl call, under herdr's 30 s exec limit
@@ -149,6 +151,12 @@ function ballsFor(ids) {
 const JIRA = "mods/file-icons/brand/jira.svg";
 const GITHUB = "mods/file-icons/brand/github.svg";
 const JIRA_BLUE = "#2684FF";
+const LINEAR = "mods/tasks/icons/linear.svg";
+const LINEAR_INDIGO = "#5E6AD2";
+// The Tasks board's source switches (mods/tasks/integrations.js); an off source has no buttons here.
+const sourcesOn = () => ({ github: true, jira: false, linear: true, ...(shared("tasks.integrations") ?? {}) });
+// The New dev workspace menu: a heading, one row per source that is on, and Custom.
+const newMenuHeight = () => 50 + 30 * (1 + Object.values(sourcesOn()).filter(Boolean).length);
 // Locked dev workspaces, set from the card menu (menu-spaces): no close, no moving tabs out.
 const LOCKED = "space.locked";
 // The theme color at a given alpha ("1f" ~ 12%), for tinted backdrops.
@@ -175,6 +183,7 @@ const AGENT_TABS = "agent.tabs";
 const AGENT_VIEW = "agent.view";
 // Tickets and PRs the dev workspace's Claude sessions work on (see pollWork).
 const WORK = "space.work";
+const SORT = "space.sort"; // "number" (default): cards by ticket, issue or PR number; "manual": drag order
 // tasks.snapshot is ~200 KB (every board ticket). Reading it on each render pushed the render past
 // the script time limit ("This view could not be re-rendered ... interrupted"), so read it at most
 // every TASKS_TTL_MS and keep only what the cards look up.
@@ -186,7 +195,8 @@ function tasksIndex() {
   const tickets = new Map((snap?.tickets ?? []).map((x) => [x.key, { key: x.key, url: x.url, summary: x.summary }]));
   const anyUrl = [...tickets.values()].find((x) => x.url)?.url;
   tasksCache = { read: Date.now(), tickets, jiraBase: anyUrl?.replace(/\/browse\/.*$/, "") ?? null,
-    prs: [...(snap?.mine ?? []), ...(snap?.review ?? [])] };
+    prs: [...(snap?.mine ?? []), ...(snap?.review ?? [])],
+    issues: new Map((snap?.linear?.issues ?? []).map((x) => [x.key, { key: x.key, url: x.url }])) };
   return tasksCache;
 }
 const WORK_POLL_MS = 20000;
@@ -213,6 +223,9 @@ const inkOn = (hex) => {
 };
 
 const TICKET_KEY = /(?<![A-Za-z0-9])([A-Z][A-Z0-9]+-\d+)/i;
+// RipplePoint's tickets live in Linear (team RPT, was RIP: Linear redirects the old keys); RIPPLE-<n> stays on Jira.
+const LINEAR_KEY = /^(RPT|RIP)-\d+$/i;
+const linearUrl = (key) => `https://linear.app/ripplepoint/issue/${key.toUpperCase().replace(/^RIP-/, "RPT-")}`;
 // The Tasks board's single-board lease and request (see mods/tasks/main.js).
 const BOARD_LEASE_MS = 40000;
 
@@ -345,6 +358,8 @@ export default class DevWorkspaces extends View {
       this.handle.focus();
       return;
     }
+    // The Clear popup only draws its menu: none of the panel's polling, watching or animation.
+    if (props()?.clearMenu) return;
     const menu = props()?.rowMenu;
     if (menu) {
       this.renaming = false;
@@ -363,6 +378,18 @@ export default class DevWorkspaces extends View {
     cx.timer.every(200, (cx) => { if (this.pending.length) cx.notify(); });
     this.shells = new Map(); // terminal address -> { count, cmd }
     cx.timer.every(SHELL_POLL_MS, (cx) => this.pollShells(cx));
+    // /flow's state files: read on every change in the folder, and every minute as a backstop.
+    this.flows = [];
+    const flowDir = `${home()}/.claude/flow`;
+    const readFlows = async (cx) => {
+      // Each space's Claude sessions, so flows.mjs can drop a flow its agent left with /clear.
+      const byAddress = new Map(terminals().map((x) => [x.address, x]));
+      const sessions = agents().map((a) => [a.space, byAddress.get(a.address)?.labels?.["claude.session"]]).filter(([sp, sid]) => sp && sid).map(([sp, sid]) => `${sp}=${sid}`);
+      const r = await exec("node", [`${appHome()}/mods/space-panel/flows.mjs`, flowDir, ...sessions]).catch(() => null);
+      try { this.flows = JSON.parse(r?.stdout || "[]"); cx.notify(); } catch {}
+    };
+    cx.spawn(async (cx) => { await readFlows(cx); for (;;) { const got = await watchFolder(flowDir); if (!got.length) return; await readFlows(cx); } });
+    cx.timer.every(60000, (cx) => { readFlows(cx); });
     this.pokemonReady = false;
     cx.spawn(async (cx) => { this.pokemonReady = await ensurePokemonIcons(); cx.notify(); });
     this.ballsReady = new Set(); // designs whose frames are drawn
@@ -414,7 +441,8 @@ export default class DevWorkspaces extends View {
       return before !== undefined && before !== a.status && (a.status === "done" || a.status === "blocked");
     })?.space;
     this.agentStatus = new Map(now.map((a) => [a.address, a.status]));
-    if (!space) return;
+    // Settings > Alerts > Play sounds off silences the cries too; a click on a Pokémon still cries.
+    if (!space || settings().sounds?.enabled === false) return;
     playSound(this.cries.get(this.pokemon?.[space]) ?? FALLBACK_SOUND); // one cry per tick
   }
 
@@ -451,7 +479,7 @@ export default class DevWorkspaces extends View {
     return h_flex().id(id).p(3).gap(2).items_center().rounded(5).flex_none().text_color(enabled ? tint ?? t.foreground : t.dim).cursor_pointer().tooltip(tip)
       .hover((s) => s.bg(t.hover).text_color(tint ?? t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .on_click((e, cx) => { cx.stop_propagation(); onClick(cx, e); })
       .child(svg(ICON(iconName)).size(13))
       .when(count > 1, (el) => el.child(div().text_size(10).font_semibold().text_color(t.muted).child(String(count))));
   }
@@ -597,7 +625,10 @@ export default class DevWorkspaces extends View {
       };
     };
     for (const tab of space.tabs) {
-      const inTab = mine.filter((p) => p.tab === tab.id);
+      // A Claude pane's Reader is the same chat shown another way: one row, not a second pane.
+      // The row opens whichever of the two fills the tab (the zoomed one), else the Reader.
+      const reader = mine.find((p) => p.tab === tab.id && p.mod === "reader");
+      const inTab = mine.filter((p) => p.tab === tab.id && p.mod !== "reader");
       const lead = inTab.find((p) => p.program?.agent) ?? inTab.find((p) => p.focused) ?? inTab[0];
       if (!lead) continue;
       // An unnamed tab is called by its number; the lead pane's name says more.
@@ -606,6 +637,10 @@ export default class DevWorkspaces extends View {
       const tabMenu = { tab: tab.id, name: tab.named ? tab.name : "", label, split: inTab.length > 1, move };
       if (inTab.length === 1) {
         rows.push(paneRow(lead, 0, label, tab.active, tabMenu));
+        if (reader) {
+          const shown = lead.zoomed ? lead : reader;
+          Object.assign(rows[rows.length - 1], { onClick: go(shown), focused: space.active && tab.active && (lead.focused || reader.focused) });
+        }
         if (lead.terminal) addKids(lead.terminal, 1);
         continue;
       }
@@ -658,6 +693,22 @@ export default class DevWorkspaces extends View {
         .when(Boolean(icon), (el) => el.child(svg(ICON(icon)).size(9).text_color(inkOn(fill))));
   }
 
+  // The number a card sorts by: its ticket or issue key's number, else its PR's, else the first
+  // ticket or PR its sessions work on. Cards with none go last, in drag order.
+  sortNumber(space, ctx) {
+    const agents = ctx.allAgents.filter((a) => a.space === space.id);
+    const texts = [space.name, ...space.tabs.map((x) => x.name), ...agents.map((a) => a.title), space.branch];
+    const key = texts.map((x) => x?.match(TICKET_KEY)?.[1]).find(Boolean);
+    if (key) return Number(key.split("-").pop());
+    const pr = ctx.prs.find((p) => space.branch && p.branch === space.branch);
+    if (pr?.number) return pr.number;
+    const work = Object.values(shared(WORK)?.sessions ?? {}).filter((w) => w.space === space.id);
+    const found = work.flatMap((w) => w.tickets)[0] ?? null;
+    if (found) return Number(found.split("-").pop());
+    const n = work.flatMap((w) => w.prs).find((p) => p.number)?.number ?? Number(space.name.match(/#(\d+)/)?.[1]);
+    return Number.isFinite(n) && n > 0 ? n : Infinity;
+  }
+
   card(t, space, ctx) {
     const { rows, mine } = this.childRows(space, ctx);
     const tabCount = new Set(mine.map((p) => p.tab)).size; // the agent viewer tab is not counted
@@ -671,16 +722,24 @@ export default class DevWorkspaces extends View {
     // Every ticket and PR it works on: the name's key and branch, plus what its sessions created,
     // were handed or reviewed (pollWork). The buttons open all of them.
     const work = Object.values(shared(WORK)?.sessions ?? {}).filter((w) => w.space === space.id);
-    const keys = uniqueBy([key, ...work.flatMap((w) => w.tickets)], (k) => k);
+    // Buttons cleared by hand (right-click a button: clearMenu) stay hidden; new finds still show.
+    const cleared = (shared(CLEARED) ?? {})[space.id] ?? {};
+    const keys = uniqueBy([key, ...work.flatMap((w) => w.tickets)], (k) => k).filter((k) => k && !(cleared.tickets ?? []).includes(k));
     const { jiraBase } = ctx.tasks;
-    const tickets = keys.map((k) => ({ kind: "ticket", key: k,
+    const on = sourcesOn();
+    // Linear takes RPT/RIP keys and the keys it knows (with Jira off, every key); Jira never gets an RPT/RIP key.
+    const linearKeys = on.linear ? keys.filter((k) => LINEAR_KEY.test(k) || !on.jira || ctx.tasks.issues.has(k)) : [];
+    const issues = linearKeys.map((k) => ({ kind: "linear", key: k, url: ctx.tasks.issues.get(k)?.url ?? (LINEAR_KEY.test(k) ? linearUrl(k) : "") }));
+    const tickets = (on.jira ? keys.filter((k) => !linearKeys.includes(k) && !LINEAR_KEY.test(k)) : []).map((k) => ({ kind: "ticket", key: k,
       url: ctx.tasks.tickets.get(k)?.url ?? (jiraBase ? `${jiraBase}/browse/${k}` : "") }));
     const prs = uniqueBy([
       ctx.prs.find((p) => space.branch && p.branch === space.branch),
       ...ctx.prs.filter((p) => keys.includes(p.ticket)),
       ...work.flatMap((w) => w.prs).map((p) => ctx.prs.find((x) => x.url === p.url) ?? p),
-    ], (p) => p.url);
+    ], (p) => p.url).filter((p) => !(cleared.prs ?? []).includes(p.url));
     const prName = (p) => `${(p.repo ?? "").split("/").pop()} #${p.number}`;
+    // A PR with merge conflicts turns the GitHub button red (tasks.snapshot's `conflicts`).
+    const conflicted = prs.filter((p) => p.conflicts);
     // A name given by hand stays the title; a bare ticket key as the name gets its summary.
     // An unnamed space (called after its folder) is titled by its ticket, when it has one.
     const bareKey = space.named && TICKET_KEY.exec(space.name)?.[0] === space.name.trim();
@@ -702,6 +761,7 @@ export default class DevWorkspaces extends View {
     const latest = rows.filter((r) => r.status && !/^(agent|sub)-/.test(r.id))
       .sort((a, b) => (STATUS_RANK[a.status] ?? 9) - (STATUS_RANK[b.status] ?? 9) || (b.at ?? 0) - (a.at ?? 0))[0];
     const menuHeight = 44 + 30 * (this.agentChoices.length + (space.active ? 4 : 3));
+    const flows = flowsOf(this.flows ?? [], space, { cwds: mine.map((p) => p.cwd).filter(Boolean), key });
 
     // Narrow sidebar: the Poké Ball above the Pokémon, one card per dev workspace.
     if (ctx.compact) {
@@ -714,7 +774,8 @@ export default class DevWorkspaces extends View {
           openOverlay({ mod: "menu-spaces", kind: "popup", width: 200, height: 290, props: { tab: "space", target: { id: space.id } } });
         })
         .child(mark)
-        .when(this.pokemonReady && Boolean(this.pokemon?.[space.id]), (el) => el.child(this.pokemonButton(space, { compact: true })));
+        .when(this.pokemonReady && Boolean(this.pokemon?.[space.id]), (el) => el.child(this.pokemonButton(space, { compact: true })))
+        .when(flows.length > 0, (el) => el.child(flowBars(t, `cf-${space.id}`, flows, true)));
     }
 
     return v_flex().id(`card-${space.id}`).mx(8).mt(8).p(8).gap(3).flex_none().rounded(10)
@@ -724,7 +785,7 @@ export default class DevWorkspaces extends View {
       .on_click(() => run("space.select", { id: space.id }))
       .when(this.moved && this.cardDrag === space.id && this.dropTarget && this.dropTarget !== space.id, (el) => el.opacity(0.5))
       // A press on the card (not on a tab row) starts a card drag, which reorders the dev workspaces.
-      .on_mouse_down("left", (e) => { if (!isLocked(space.id)) { this.cardDrag = space.id; this.dropTarget = null; this.arm(e); } })
+      .on_mouse_down("left", (e) => { if (!isLocked(space.id) && shared(SORT) === "manual") { this.cardDrag = space.id; this.dropTarget = null; this.arm(e); } })
       .on_hover((on, cx) => {
         if (!this.moved || !this.cardDrag || isLocked(space.id)) return;
         if (on) this.dropTarget = space.id; else if (this.dropTarget === space.id) this.dropTarget = null;
@@ -756,12 +817,22 @@ export default class DevWorkspaces extends View {
       .child(h_flex().px(4).gap(4).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim)
           .child(space.branch ? `${basename(folder)} · ${space.branch}` : basename(folder)))
-        .child(this.iconButton(t, `jira-${space.id}`, JIRA,
+        .when(on.linear, (el) => el.child(this.iconButton(t, `linear-${space.id}`, LINEAR,
+          issues.length ? `Open ${issues.map((x) => x.key).join(", ")}` : "No issue here: opens the Linear board",
+          (cx, e) => (e?.modifiers?.control ? this.openClearMenu(space, issues, tickets, prs, cleared) : openAll(null, issues, { tab: "linear" }, space.id)), issues.length > 0, LINEAR_INDIGO, issues.length)
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openClearMenu(space, issues, tickets, prs, cleared); })))
+        .when(on.jira, (el) => el.child(this.iconButton(t, `jira-${space.id}`, JIRA,
           tickets.length ? `Open ${tickets.map((x) => x.key).join(", ")}` : "No ticket here: opens the Jira board",
-          (cx) => openAll(cx, tickets, { tab: "jira" }, space.id), tickets.length > 0, JIRA_BLUE, tickets.length))
-        .child(this.iconButton(t, `gh-${space.id}`, GITHUB,
-          prs.length ? `Open ${prs.map(prName).join(", ")}` : "No PR here: opens My PRs",
-          (cx) => openAll(cx, prs.map((p) => ({ kind: "pr", url: p.url })), { tab: "mine" }, space.id), prs.length > 0, null, prs.length)))
+          // Ctrl+click: the Mac's right-click without a second button.
+          (cx, e) => (e?.modifiers?.control ? this.openClearMenu(space, issues, tickets, prs, cleared) : openAll(cx, tickets, { tab: "jira" }, space.id)), tickets.length > 0, JIRA_BLUE, tickets.length)
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openClearMenu(space, issues, tickets, prs, cleared); })))
+        .when(on.github, (el) => el.child(this.iconButton(t, `gh-${space.id}`, GITHUB,
+          (prs.length ? `Open ${prs.map(prName).join(", ")}` : "No PR here: opens My PRs")
+            + (conflicted.length ? `\nMerge conflicts: ${conflicted.map(prName).join(", ")}` : ""),
+          (cx, e) => (e?.modifiers?.control ? this.openClearMenu(space, issues, tickets, prs, cleared) : openAll(cx, prs.map((p) => ({ kind: "pr", url: p.url })), { tab: "mine" }, space.id)), prs.length > 0, conflicted.length ? t.blocked : null, prs.length)
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openClearMenu(space, issues, tickets, prs, cleared); }))))
+      .when(flows.length > 0, (el) => el.child(flowBars(t, `f-${space.id}`, flows, false, this.flowsOpen?.has(space.id),
+        (cx) => { this.flowsOpen ??= new Set(); this.flowsOpen.has(space.id) ? this.flowsOpen.delete(space.id) : this.flowsOpen.add(space.id); cx.notify(); })))
       .when(!open, (el) => el.when(Boolean(latest), (el) => el.child(this.row(t, { ...latest, depth: 0 }))))
       .when(open, (el) => el
         .child(h_flex().px(4).pt(3).gap(4).items_center()
@@ -1010,6 +1081,52 @@ export default class DevWorkspaces extends View {
     closeOverlay(props().overlay);
   }
 
+  // Right-click on a card's Linear, Jira or GitHub button: clear its issues, tickets or PRs (or
+  // all) from this space's buttons (shared CLEARED: Linear and Jira keys under tickets, PR urls),
+  // or bring cleared ones back.
+  openClearMenu(space, issues, tickets, prs, cleared) {
+    const hidden = (cleared.tickets?.length ?? 0) + (cleared.prs?.length ?? 0);
+    const kinds = [issues.length, tickets.length, prs.length].filter(Boolean).length;
+    const lines = kinds + (kinds > 1 ? 1 : 0) + (hidden ? 1 : 0) || 1;
+    openOverlay({ mod: "space-panel", kind: "popup", width: 220, height: 40 + 30 * lines,
+      props: { clearMenu: { space: space.id, issues: issues.map((x) => x.key), tickets: tickets.map((x) => x.key), prs: prs.map((p) => p.url), hidden } } });
+  }
+
+  clearMenu(t) {
+    const m = props().clearMenu;
+    const set = (fn) => {
+      const all = { ...(shared(CLEARED) ?? {}) };
+      const known = new Set(spaces().map((s) => s.id));
+      for (const id of Object.keys(all)) if (!known.has(id)) delete all[id]; // closed spaces
+      const cur = all[m.space] ?? { tickets: [], prs: [] };
+      all[m.space] = fn({ tickets: cur.tickets ?? [], prs: cur.prs ?? [] });
+      setShared(CLEARED, all);
+      closeOverlay(props().overlay);
+    };
+    const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
+    const issues = m.issues ?? [];
+    const items = [
+      issues.length && { id: "linear", icon: "x", label: `Clear Linear (${n(issues.length, "issue", "issues")})`,
+        run: () => set((c) => ({ ...c, tickets: [...c.tickets, ...issues] })) },
+      m.tickets.length && { id: "jira", icon: "x", label: `Clear Jira (${n(m.tickets.length, "ticket", "tickets")})`,
+        run: () => set((c) => ({ ...c, tickets: [...c.tickets, ...m.tickets] })) },
+      m.prs.length && { id: "gh", icon: "x", label: `Clear GitHub (${n(m.prs.length, "PR", "PRs")})`,
+        run: () => set((c) => ({ ...c, prs: [...c.prs, ...m.prs] })) },
+      [issues, m.tickets, m.prs].filter((x) => x.length).length > 1 && { id: "all", icon: "x", label: "Clear all",
+        run: () => set((c) => ({ tickets: [...c.tickets, ...issues, ...m.tickets], prs: [...c.prs, ...m.prs] })) },
+      m.hidden && { id: "restore", icon: "plus", label: `Show ${n(m.hidden, "cleared item", "cleared items")} again`,
+        run: () => set(() => ({ tickets: [], prs: [] })) },
+    ].filter(Boolean);
+    return v_flex().size_full().p(5).bg(t.popover).text_size(12.8)
+      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("This space's buttons"))
+      .children(items.length ? items.map((it) => h_flex().id(`clear-${it.id}`).h(30).px(8).gap(9).flex_none().items_center().rounded(7)
+        .text_color(t.foreground).cursor_pointer().hover((el) => el.bg(t.hover))
+        .on_click(() => it.run())
+        .child(svg(ICON(it.icon)).size(14).flex_none())
+        .child(div().flex_1().truncate().child(it.label)))
+        : [div().px(8).text_size(12).text_color(t.dim).child("No tickets or PRs here.")]);
+  }
+
   rowMenu(t) {
     const m = props().rowMenu;
     if (this.moving) return this.moveMenu(t, m);
@@ -1064,11 +1181,13 @@ export default class DevWorkspaces extends View {
 
   newMenu(t) {
     const { root } = props().newMenu;
+    const on = sourcesOn();
     return this.popup(t, [
-      { id: "from-jira", label: "From a Jira ticket", icon: JIRA, tint: JIRA_BLUE, action: () => openTask({ tab: "jira" }) },
-      { id: "from-gh", label: "From a GitHub PR", icon: GITHUB, tint: t.foreground, action: () => openTask({ tab: "mine" }) },
+      on.linear && { id: "from-linear", label: "From a Linear issue", icon: LINEAR, tint: LINEAR_INDIGO, action: () => openTask({ tab: "linear" }) },
+      on.jira && { id: "from-jira", label: "From a Jira ticket", icon: JIRA, tint: JIRA_BLUE, action: () => openTask({ tab: "jira" }) },
+      on.github && { id: "from-gh", label: "From a GitHub PR", icon: GITHUB, tint: t.foreground, action: () => openTask({ tab: "mine" }) },
       { id: "custom", label: "Custom…", icon: "square-pen", action: () => openOverlay({ mod: "space-new", kind: "dialog", width: 560, height: 620, props: { newDev: root } }) },
-    ], "New dev workspace");
+    ].filter(Boolean), "New dev workspace");
   }
 
   render(_cx) {
@@ -1076,6 +1195,7 @@ export default class DevWorkspaces extends View {
     if (props()?.addMenu) return this.addMenu(t);
     if (props()?.newMenu) return this.newMenu(t);
     if (props()?.rowMenu) return this.rowMenu(t);
+    if (props()?.clearMenu) return this.clearMenu(t);
     if (props()?.moveConfirm) return this.moveConfirm(t);
     this.pokemon = pokemonFor(spaces().map((s) => s.id));
     this.shiny = shared(SHINY) ?? {};
@@ -1111,8 +1231,11 @@ export default class DevWorkspaces extends View {
     setAgentOrder(ctx.allAgents.filter((a) => mine.some((s) => s.id === a.space)).map((a) => a.address));
 
     for (const id of this.marks.keys()) if (!mine.some((s) => s.id === id)) this.marks.delete(id);
-    const locked = mine.filter((s) => isLocked(s.id));
-    const open = mine.filter((s) => !isLocked(s.id));
+    const byNumber = (shared(SORT) ?? "number") === "number";
+    const nums = new Map(byNumber ? mine.map((s) => [s.id, this.sortNumber(s, ctx)]) : []);
+    const ordered = byNumber ? [...mine].sort((a, b) => nums.get(a.id) - nums.get(b.id) || 0) : mine;
+    const locked = ordered.filter((s) => isLocked(s.id));
+    const open = ordered.filter((s) => !isLocked(s.id));
     const cardsOf = (s) => {
       // During a card drag, a line shows where the card will land: above the target when it
       // moves up, below when it moves down.
@@ -1126,8 +1249,11 @@ export default class DevWorkspaces extends View {
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(14).font_semibold().text_color(t.foreground).child(root?.name ?? "Workspace"))
         .child(div().truncate().text_size(11.5).text_color(t.dim).child(root?.folder ?? "")))
+      .child(this.iconButton(t, "sort", "mods/space-panel/icons/sort-number.svg",
+        byNumber ? "Sorted by ticket, issue or PR number. Click for your drag order." : "In your drag order. Click to sort by ticket, issue or PR number.",
+        () => setShared(SORT, byNumber ? "manual" : "number"), true, byNumber ? t.accent : null))
       .when(Boolean(root), (el) => el.child(this.iconButton(t, "new-dev", "plus", "New dev workspace", () => openOverlay({
-        mod: "space-panel", kind: "popup", width: 230, height: 140, props: { newMenu: { root: root.id } },
+        mod: "space-panel", kind: "popup", width: 230, height: newMenuHeight(), props: { newMenu: { root: root.id } },
       }))));
 
     return v_flex().id("dev-workspaces").size_full().min_h(0).bg(t.chrome).text_size(13)
@@ -1149,7 +1275,7 @@ export default class DevWorkspaces extends View {
       .when(!ctx.compact, (el) => el.child(header))
       .when(ctx.compact && Boolean(root), (el) => el.child(h_flex().pt(10).pb(2).flex_none().justify_center()
         .child(this.iconButton(t, "new-dev", "plus", "New dev workspace", () => openOverlay({
-          mod: "space-panel", kind: "popup", width: 230, height: 140, props: { newMenu: { root: root.id } },
+          mod: "space-panel", kind: "popup", width: 230, height: newMenuHeight(), props: { newMenu: { root: root.id } },
         })))))
       .child(v_flex().id("dev-workspace-list").flex_1().min_h(0).pb(10).overflow_y_scroll()
         .when(locked.length > 0, (el) => el.child(this.lockedZone(t, locked.flatMap(cardsOf), ctx.compact)))
