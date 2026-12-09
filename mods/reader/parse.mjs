@@ -8,7 +8,7 @@
 // --full returns the kept tail of items too (a Reader that just opened). The mod runs it through
 // exec: readTextFile caps at 1 MiB and transcripts grow past that.
 
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,14 +54,16 @@ const fresh = () => ({
   lastQuestion: null, pendingAsk: null, toolNames: {}, bgTools: {},
 });
 let state = fresh();
-try { const s = JSON.parse(readFileSync(statePath, "utf8")); if (s.version === VERSION) state = s; } catch {}
+let unreadable = false; // a state file that will not parse: start over and say so (reset), not as new lines
+try { const s = JSON.parse(readFileSync(statePath, "utf8")); if (s.version === VERSION) state = s; } catch { unreadable = existsSync(statePath); }
 
 const path = findTranscript(sessionId);
 if (!path) { console.log(JSON.stringify({ session: sessionId, missing: true })); process.exit(0); }
 const size = statSync(path).size;
-let reset = false;
+let reset = unreadable;
 if (size < state.offset || (state.path && state.path !== path)) { state = fresh(); reset = true; } // rewritten, truncated or moved: start over
 state.path = path;
+const start = state.offset; // the Reader compares it with where it stopped: another run may have read the lines between
 
 // ---- entries to items ----
 
@@ -114,13 +116,15 @@ function lastQuestionOf(text) {
   const last = clean(lines.filter((l) => l.trim()).pop() ?? "");
   const endsAsking = /\?\s*$/.test(last);
   // "One answer is still open:" then "1. option" "2. option" at the end: one question, numbered options.
+  // The intro must ask for a decision; "The rest of the queue, in order:" is a list, not a choice.
+  const decides = /\b(open|choose|pick|options?|choices?|which|prefer|want|decide|either|ways|approaches)\b/i;
   if (!endsAsking && !asking.length) {
     const kept = lines.map((l) => l.trimEnd()).filter((l) => l.trim());
     let i = kept.length;
     while (i > 0 && /^\s{0,1}\**\d+[.)]\**\s+/.test(kept[i - 1])) i--;
     const opts = kept.slice(i).map((l) => l.match(/^\s{0,1}\**(\d+)[.)]\**\s+(.+)$/)).filter(Boolean);
     const intro = clean(kept[i - 1] ?? "");
-    if (opts.length >= 2 && /:\s*$/.test(intro)) {
+    if (opts.length >= 2 && /:\s*$/.test(intro) && decides.test(intro)) {
       const q = short(intro.replace(/:\s*$/, ""), 200);
       return { text: q, single: true, numbered: [{ n: 1, q, options: opts.map((m) => ({ n: Number(m[1]), label: short(clean(m[2]), 140) })) }] };
     }
@@ -133,7 +137,11 @@ function lastQuestionOf(text) {
   if (endsAsking && !numberedOut.length && /^(which|what|how|where|who|when|why)\b|\bor\b/i.test(sentence)) {
     const items = lines.map((l) => l.match(/^\**(\d+)[.)]\**\s+(.+)$/)).filter(Boolean);
     const from = items.map((m) => m[1]).lastIndexOf("1");
-    const list = from >= 0 ? items.slice(from) : [];
+    // Only a list right above the question answers it; one with other text between is a plan or a summary.
+    const qAt = lines.findLastIndex((l) => l.trim());
+    const listEnd = lines.findLastIndex((l, i) => i < qAt && /^\**\d+[.)]\**\s+/.test(l));
+    const adjacent = listEnd >= 0 && lines.slice(listEnd + 1, qAt).every((l) => !l.trim() || /^\s/.test(l));
+    const list = from >= 0 && adjacent ? items.slice(from) : [];
     const choices = list.length >= 2 ? list.map((m) => {
       const lead = m[2].match(/^\*\*(.+?)\*\*/)?.[1];
       return { n: Number(m[1]), send: m[1], label: short(clean(lead ?? m[2]).replace(/[.:]$/, ""), 140) };
@@ -351,9 +359,10 @@ try {
 // ---- keep and answer ----
 state.items = state.items.concat(items).slice(-KEEP);
 mkdirSync(STATE_DIR, { recursive: true });
-writeFileSync(statePath, JSON.stringify(state));
+writeFileSync(`${statePath}.${process.pid}.tmp`, JSON.stringify(state));
+renameSync(`${statePath}.${process.pid}.tmp`, statePath); // a run starting now never reads a half-written file
 console.log(JSON.stringify({
-  session: sessionId, title: state.title, reset, path, model: state.model ?? null, ctx: state.ctx ?? null,
+  session: sessionId, title: state.title, reset, path, start, offset: state.offset, model: state.model ?? null, ctx: state.ctx ?? null,
   items: full || reset || patched ? state.items : items,
   replaced: full || reset || patched,
   agg: state.agg,

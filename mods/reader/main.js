@@ -32,6 +32,7 @@ const wordsIn = (it) => String(it.text ?? "").split(/\s+/).length;
 const COMMANDS = new Map(); // cwd -> { list, at, loading }: the "/" menu's commands, shared by all Readers
 const BASH_PINK = "#fd5db1"; // Claude Code's bash mode colour; the theme's magenta is too close to the accent
 const POLL_MS = 15000; // fallback when the folder watch misses a write
+const LOAD_STUCK_MS = 90000; // a load still running after this (exec's own timeout is 60 s) no longer blocks the next
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 
 const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
@@ -259,6 +260,10 @@ function terminalInput(screen) {
 // The message list is the costly part of the Reader, so it lives in a retained child view that
 // rebuilds only when the chat or its own toggles change (refresh), not on every herdr change (an
 // agent's status, focus, shared state) that repaints the rest of the pane.
+// RipplePoint's tickets live in Linear (team RPT, was RIP: Linear redirects the old keys); RIPPLE-<n> stays on Jira.
+const LINEAR_KEY = /^(RPT|RIP)-\d+$/i;
+const linearUrl = (key) => `https://linear.app/ripplepoint/issue/${key.toUpperCase().replace(/^RIP-/, "RPT-")}`;
+
 const STREAMS = new Map(); // key -> Reader that owns the list
 class StreamView extends View {
   init(props) { this.key = props?.key; }
@@ -439,7 +444,8 @@ export default class Reader extends View {
     const u = this.usage?.model ? this.usage : null;
     const w = u?.context_window;
     const used = w?.current_usage ? (w.current_usage.input_tokens ?? 0) + (w.current_usage.cache_read_input_tokens ?? 0) + (w.current_usage.cache_creation_input_tokens ?? 0) : this.ctx ?? 0;
-    const size = w?.context_window_size;
+    const cap = Math.min(w?.context_window_size ?? Infinity, u?.compact_window ?? Infinity);
+    const size = Number.isFinite(cap) ? cap : null;
     const pct = w?.used_percentage ?? (size ? Math.round((used / size) * 100) : null);
     const k = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
     const name = u?.model?.display_name ?? modelName(u?.model?.id ?? this.model);
@@ -790,15 +796,22 @@ export default class Reader extends View {
     if (!this.isShown()) { this.stale = true; return; }
     this.notePinned(cx);
     this.stale = false;
-    if (this.loading) { this.dirty = true; return; }
-    const session = await this.liveSession();
-    if (!session) { this.retry(cx, "no session"); return; }
-    const first = session !== this.session;
+    if (this.loading && Date.now() - this.loadingSince < LOAD_STUCK_MS) { this.dirty = true; return; }
+    const run = (this.loadRun = (this.loadRun ?? 0) + 1);
     this.loading = true;
+    this.loadingSince = Date.now();
     try {
-      const r = await exec("node", [`${appHome()}/mods/reader/parse.mjs`, session, ...(first ? ["--full"] : [])], { timeout: 60000 });
-      const data = JSON.parse(r.stdout || "{}");
+      const session = await this.liveSession();
+      if (!session) { this.retry(cx, "no session"); return; }
+      const first = session !== this.session;
+      const parse = (full) => exec("node", [`${appHome()}/mods/reader/parse.mjs`, session, ...(full ? ["--full"] : [])], { timeout: 60000 }).then((r) => JSON.parse(r.stdout || "{}"));
+      let data = await parse(first);
+      // parse.mjs keeps one read offset per session: lines another run read (a second Reader, a
+      // result lost to an error) never come again, so read the whole kept tail instead.
+      if (!first && !data.replaced && data.start !== this.offset) data = await parse(true);
+      if (run !== this.loadRun) return;
       if (data.missing || data.error) { this.retry(cx, data.missing ? "missing" : String(data.error)); return; }
+      this.offset = data.offset;
       if (first) { this.session = session; this.tries = 0; this.usage = null; this.usageText = null;this.shown = SHOWN; this.open.clear(); this.full = new Set(); }
       this.items = data.replaced ? data.items : this.items.concat(data.items).slice(-1200);
       // A slash command arrives as a command row ("/pr-review 1049"), not as a message; its arguments
@@ -832,25 +845,32 @@ export default class Reader extends View {
       // a half-written state file or a busy machine: the next change or poll tries again
       this.retry(cx, `threw ${e}`);
     } finally {
-      this.loading = false;
-      if (this.dirty) { this.dirty = false; this.load(cx); }
+      if (run === this.loadRun) {
+        this.loading = false;
+        if (this.dirty) { this.dirty = false; this.load(cx); }
+      }
     }
   }
 
   watch(cx) {
     this.watcher?.cancel();
     const dir = this.path.replace(/[\\/][^\\/]+$/, "");
+    const gen = (this.watchGen = (this.watchGen ?? 0) + 1);
     cx.spawn(async (cx) => {
-      for (;;) {
+      while (gen === this.watchGen) {
         const w = (this.watcher = watchFolder(dir));
-        const changed = await w;
-        if (!changed.length || this.watcher !== w) return;
-        if (changed.some((p) => p.endsWith(".jsonl") && p.includes(this.session))) await this.load(cx);
+        const armed = Date.now();
+        const changed = await w.catch(() => null);
+        if (changed === null || gen !== this.watchGen) return; // rejected (too many watches): POLL_MS covers it
+        // [] without our cancel: herdr reclaimed the idle watch, so watch again (POLL_MS covers a
+        // watch that keeps ending at once). A batch with the root path means refresh everything.
+        if (!changed.length) { if (Date.now() - armed < 1000) return; continue; }
+        if (changed.some((p) => p === dir || (p.endsWith(".jsonl") && p.includes(this.session)))) await this.load(cx);
       }
     });
   }
 
-  async close() { this.watcher?.cancel(); this.scroll?.release(); this.dockScroll?.release(); STREAMS.delete(this.key); this.streamView?.release(); }
+  async close() { this.watchGen = (this.watchGen ?? 0) + 1; this.watcher?.cancel(); this.scroll?.release(); this.dockScroll?.release(); STREAMS.delete(this.key); this.streamView?.release(); }
 
   // Types the answer into the chat (hx wakes a sleeping pane first), as if Alex typed it.
   async send(text, cx) {
@@ -961,7 +981,9 @@ export default class Reader extends View {
   openLink(href, cx) {
     const pr = href.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/);
     const ticket = href.match(/\/browse\/([A-Z][A-Z0-9]+-\d+)/);
-    const target = pr ? { kind: "pr", url: pr[0] } : ticket ? { kind: "ticket", key: ticket[1], url: href } : null;
+    const issue = shared("tasks.integrations")?.linear !== false && href.match(/^https:\/\/linear\.app\/[^/]+\/issue\/([A-Z][A-Z0-9]+-\d+)/i);
+    const target = pr ? { kind: "pr", url: pr[0] } : ticket ? { kind: "ticket", key: ticket[1], url: href }
+      : issue ? { kind: "linear", key: issue[1].toUpperCase(), url: href } : null;
     if (!target) { this.openPage(href, cx); return; }
     const open = Date.now() - (shared("tasks.board")?.at ?? 0) < 40000; // the board's lease
     setShared("tasks.request", { target: { targets: [target] }, at: Date.now() });
@@ -995,6 +1017,7 @@ export default class Reader extends View {
   // tasks.snapshot is ~200 KB: reading it per ticket key stalled the render ("interrupted"),
   // so the Jira base is looked up once a minute.
   ticketUrl(key) {
+    if (LINEAR_KEY.test(key)) return linearUrl(key);
     if (!this.jira || Date.now() - this.jira.at > 60000) {
       const snap = shared("tasks.snapshot");
       this.jira = { at: Date.now(), base: snap?.tickets?.find((x) => x.url)?.url?.replace(/\/browse\/.*$/, "") ?? null };
