@@ -1,11 +1,12 @@
 // Linear issues through Linear's GraphQL API: my teams' issues in the active cycle plus their open
 // issues outside it (everyone's, like Jira; the UI filters by assignee), the teams' workflow states
 // as columns, one issue in full, status moves and comments.
-// The API key goes to api.linear.app only.
+// The API key goes to api.linear.app only (fetch-image.mjs also sends it to uploads.linear.app).
 
 import { exec, home, readTextFile, writeTextFile, shared, setShared, notify } from "herdr";
 import { platform } from "process";
 import { httpError } from "./http.js";
+import { trackImages } from "./images.js";
 
 const API = "https://api.linear.app/graphql";
 // Stored like the Jira credentials (~/.config/jiratui/config.yaml): a small YAML file in ~/.config.
@@ -228,23 +229,23 @@ query($id: String!) {
 }
 ${ISSUE}`;
 
-// Linear's uploads need the API key, which must go to api.linear.app only: images stay links.
-const imagesAsLinks = (md) => (md ?? "").replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, (_m, alt, url) => `[image: ${alt || "attachment"}](${url})`);
-
 export async function fetchLinearIssue(key) {
   const n = (await linear(DETAIL_QUERY, { id: key })).issue;
   if (!n) throw new Error(`${key} was not found in Linear`);
   const me = snapshotLinear()?.issues?.find((x) => x.key === key)?.mine;
+  const comments = (n.comments?.nodes ?? [])
+    .map((c) => ({ id: c.id, author: c.user?.displayName || c.user?.name || c.botActor?.name || "", created: c.createdAt, body: c.body ?? "" }))
+    .sort((a, b) => (a.created < b.created ? -1 : 1));
   return {
     ...toIssue(n, null),
     mine: Boolean(me),
-    description: imagesAsLinks(n.description) || "*No description.*",
+    description: n.description || "*No description.*",
     reporter: n.creator?.displayName || n.creator?.name || "",
     estimate: n.estimate ?? null,
     due: n.dueDate ?? null,
-    comments: (n.comments?.nodes ?? [])
-      .map((c) => ({ id: c.id, author: c.user?.displayName || c.user?.name || c.botActor?.name || "", created: c.createdAt, body: imagesAsLinks(c.body) }))
-      .sort((a, b) => (a.created < b.created ? -1 : 1)),
+    comments,
+    // fetch-image.mjs downloads them, sending the key to Linear's own hosts only.
+    images: [n.description, ...comments.map((c) => c.body)].flatMap((text) => trackImages("linear", text ?? "")),
   };
 }
 

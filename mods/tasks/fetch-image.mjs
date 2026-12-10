@@ -1,5 +1,5 @@
 // Downloads one image for the detail views and prints {file, w, h} as JSON.
-// Usage: node fetch-image.mjs <jira|github> <cache-key> <url> <out-dir>
+// Usage: node fetch-image.mjs <jira|github|linear> <cache-key> <url> <out-dir>
 // The token is read here, not passed on the command line, and is sent only to its own service's
 // host: a PR body can link an image on any server, and that server must not see the token.
 
@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const [kind, key, url, outDir] = process.argv.slice(2);
-if (!kind || !key || !url || !outDir) { console.error("usage: fetch-image.mjs <jira|github> <key> <url> <out-dir>"); process.exit(2); }
+if (!kind || !key || !url || !outDir) { console.error("usage: fetch-image.mjs <jira|github|linear> <key> <url> <out-dir>"); process.exit(2); }
 
 const name = createHash("sha1").update(`${kind}:${key}`).digest("hex").slice(0, 20);
 
@@ -43,7 +43,33 @@ function githubRequest(target) {
   return { url: target, headers: { "User-Agent": "herdr-tasks" } };
 }
 
+// Linear's uploads need the API key, from the same places linear-data.js reads it.
+const LINEAR_HOSTS = new Set(["uploads.linear.app", "api.linear.app"]);
+function linearKey() {
+  const fromFile = (() => {
+    try {
+      const line = readFileSync(join(homedir(), ".config/linear/config.yaml"), "utf8").split(/\r?\n/).find((l) => /^\s*(linear_)?api_key\s*:/.test(l));
+      return line?.slice(line.indexOf(":") + 1).trim().replace(/^["']|["']$/g, "");
+    } catch { return ""; }
+  })();
+  if (process.env.LINEAR_API_KEY) return process.env.LINEAR_API_KEY;
+  if (fromFile) return fromFile;
+  for (const service of ["linear", "linear-api-key"]) {
+    try { const k = execFileSync("security", ["find-generic-password", "-s", service, "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); if (k) return k; } catch { /* next */ }
+  }
+  try {
+    const out = execFileSync("/bin/zsh", ["-ic", "printf '\\n@@LINEAR@@%s' \"$LINEAR_API_KEY\""], { encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "ignore"] });
+    return out.includes("@@LINEAR@@") ? out.split("@@LINEAR@@").pop().trim() : "";
+  } catch { return ""; }
+}
+
 function request() {
+  if (kind === "linear") {
+    // The key goes to Linear's own hosts only; fetch drops it on a redirect to another origin.
+    if (new URL(url).protocol !== "https:" || !LINEAR_HOSTS.has(new URL(url).hostname)) return { url, headers: {} };
+    const k = linearKey();
+    return { url, headers: k ? { Authorization: k } : {} };
+  }
   if (kind === "jira") {
     const auth = jiraAuth();
     // Jira answers with a redirect to its media host; fetch drops Authorization on that cross-origin hop.
