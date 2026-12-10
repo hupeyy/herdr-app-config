@@ -4,7 +4,7 @@
 
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { exec, appHome } from "herdr";
+import { exec, appHome, openOverlay } from "herdr";
 
 const DIR = "data/tasks-images";
 const HELPER = `${appHome()}/mods/tasks/fetch-image.mjs`;
@@ -79,11 +79,23 @@ export function downloadImages(keys, onEach) {
   }));
 }
 
+const labelOf = (img) => img.alt || img.url.split("/").pop().split("?")[0];
+
+// Opens the media viewer on img, with the other downloaded images of the same body a key away.
+function enlarge(kind, imgs, img) {
+  const items = imgs.flatMap((x) => {
+    const e = cache.get(keyOf(kind, x.url));
+    return e?.state === "ready" ? [{ kind: e.path.endsWith(".gif") ? "gif" : "image", path: e.path, name: labelOf(x), w: e.w, h: e.h, url: x.url }] : [];
+  });
+  const index = Math.max(0, items.findIndex((x) => x.url === img.url));
+  openOverlay({ mod: "media", kind: "dialog", width: 0.94, height: 0.94, frame: "none", props: { items, index } });
+}
+
 const markdown = (id, text) => TextView.markdown(id, text || "").selectable(true);
 
-function imageBlock(t, id, kind, img, maxWidth) {
+function imageBlock(t, id, kind, img, maxWidth, siblings) {
   const entry = cache.get(keyOf(kind, img.url));
-  const label = img.alt || img.url.split("/").pop().split("?")[0];
+  const label = labelOf(img);
   if (entry?.state !== "ready") {
     const failed = entry?.state === "error";
     return h_flex().id(id).h(30).px(10).gap(6).items_center().rounded(6).border_1().border_color(t.border)
@@ -97,8 +109,8 @@ function imageBlock(t, id, kind, img, maxWidth) {
   const w = Math.max(16, Math.round(Math.min(natural, img.width ?? natural, maxWidth)));
   const h = Math.round(entry.w && entry.h ? (w * entry.h) / entry.w : w / 4);
   return div().id(id).flex_none().w(w).h(h).rounded(4).overflow_hidden().cursor_pointer()
-    .tooltip(`${label} · click to open`)
-    .on_click((_e, cx) => cx.open_url(img.url))
+    .tooltip(`${label} · click to enlarge`)
+    .on_click(() => enlarge(kind, siblings, img))
     .child(image(entry.path).w(w).h(h));
 }
 
@@ -106,8 +118,9 @@ function imageBlock(t, id, kind, img, maxWidth) {
 export function richMarkdown(t, id, text, kind, maxWidth = 640) {
   const parts = segments(text);
   if (!parts.some((p) => p.img)) return markdown(id, text);
+  const imgs = parts.filter((p) => p.img).map((p) => p.img);
   return v_flex().gap(8).children(parts.map((p, i) => (p.img
-    ? imageBlock(t, `${id}-img${i}`, kind, p.img, maxWidth)
+    ? imageBlock(t, `${id}-img${i}`, kind, p.img, maxWidth, imgs)
     : markdown(`${id}-${i}`, p.md))));
 }
 
@@ -115,5 +128,5 @@ export function richMarkdown(t, id, text, kind, maxWidth = 640) {
 export function imageGallery(t, id, kind, imgs, maxWidth) {
   return v_flex().gap(8).children(imgs.map((img, i) => v_flex().gap(4)
     .child(div().text_size(11.5).text_color(t.dim).truncate().child(img.alt))
-    .child(imageBlock(t, `${id}-${i}`, kind, img, maxWidth))));
+    .child(imageBlock(t, `${id}-${i}`, kind, img, maxWidth, imgs))));
 }

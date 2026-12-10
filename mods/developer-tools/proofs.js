@@ -3,7 +3,7 @@
 // the agent. The files are local copies under data/proofs; nothing here uploads them.
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, home, appHome, theme, watchFolder, readTextFile, checking } from "herdr";
+import { exec, home, appHome, theme, watchFolder, readTextFile, checking, openOverlay } from "herdr";
 import { fold, isPending, ordered, undelivered } from "./proof-store.js";
 
 const STORE = () => `${home()}/.claude/proofs/proofs.jsonl`;
@@ -56,7 +56,10 @@ function answer(view, r, verb, cx) {
   });
 }
 
-const openFile = (rel) => exec("open", [`${appHome()}/${rel}`]).catch(() => null);
+const viewMedia = (r, i) => openOverlay({ mod: "media", kind: "dialog", width: 0.94, height: 0.94, frame: "none", props: {
+  index: i,
+  items: r.files.map((f) => ({ kind: f.kind, path: f.path, name: f.name, w: f.w, h: f.h, poster: f.poster })),
+} });
 
 function statusChip(t, r) {
   const [word, color] = r.status === "pending" ? ["Waiting", t.working] : r.status === "approved" ? ["Approved", t.done]
@@ -73,11 +76,11 @@ function fileView(view, t, r, f, i) {
   return v_flex().gap(4).flex_none()
     .child(h_flex().gap(8).items_center()
       .child(div().text_size(11.5).text_color(t.muted).child(label))
-      .child(view.button(`open-${r.id}-${i}`, f.kind === "video" ? "Play" : "Open full size", () => openFile(f.path), { label: `Open ${f.name}` })))
+      .child(view.button(`open-${r.id}-${i}`, f.kind === "video" ? "Play" : "Enlarge", () => viewMedia(r, i), { label: `${f.kind === "video" ? "Play" : "Enlarge"} ${f.name}` })))
     .child(picture
       ? div().id(`pic-${r.id}-${i}`).w(w).h(h).rounded(4).overflow_hidden().border_1().border_color(t.border).cursor_pointer()
-        .tooltip(f.kind === "video" ? "Click to play" : "Click to open full size")
-        .on_click(() => openFile(f.path))
+        .tooltip(f.kind === "video" ? "Click to play" : "Click to enlarge")
+        .on_click(() => viewMedia(r, i))
         .child(image(picture).w(w).h(h))
       : div().w(w).h(48).rounded(4).border_1().border_color(t.border).flex().items_center().justify_center()
         .text_size(11.5).text_color(t.dim).child("No preview: use Play"));
