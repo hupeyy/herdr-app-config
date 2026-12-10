@@ -406,7 +406,7 @@ export default class Tasks extends View {
     const here = forBranch(snap, branch);
     const on = integrations();
     const inProgress = on.jira ? withMoves(snap?.tickets ?? []).filter((x) => x.mine && x.category === "indeterminate") : [];
-    const linearActive = on.linear ? linearIssues(snap).filter((x) => x.category === "indeterminate") : [];
+    const linearActive = on.linear ? linearIssues(snap).filter((x) => x.mine && x.category === "indeterminate") : [];
     const prsOf = (list) => (on.github ? list ?? [] : []);
     const stale = snap && Date.now() - snap.at > STALE_MS;
 
@@ -596,10 +596,13 @@ export default class Tasks extends View {
     return this.railFrame(t, snap, "jira", "Jira", snap?.sprint, "jira", rows, all ? "No tickets." : "No tickets assigned to you.", filter);
   }
 
-  // One Linear rail, like the Jira one: my issues by workflow state, done lanes folded.
+  // One Linear rail, like the Jira one: my issues by workflow state (everyone's with the header
+  // button, remembered), done lanes folded.
   renderLinearRail(t, snap) {
     const here = forBranch(snap, currentBranch());
-    const issues = linearIssues(snap).filter((x) => x.key !== here.issue?.key);
+    this.linearAll ??= localStorage.getItem("linear.all") === "1";
+    const all = this.linearAll;
+    const issues = linearIssues(snap).filter((x) => (all || x.mine) && x.key !== here.issue?.key);
     const columns = [...(snap?.linear?.columns ?? []), { name: "Other", stateIds: [] }];
     const columnOf = (x) => columns.find((c) => c.stateIds.includes(x.statusId)) ?? columns[columns.length - 1];
     const groups = columns.map((c) => ({ c, items: issues.filter((x) => columnOf(x) === c) })).filter((g) => g.items.length);
@@ -616,6 +619,7 @@ export default class Tasks extends View {
     const issueRow = (prefix, withStatus) => (x) => this.row(t, `${prefix}-${x.key}`, { kind: "linear", key: x.key, url: x.url }, [
       div().flex_none().text_color(t.dim).child(x.key),
       div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(x.project ? `${x.summary}\nProject: ${x.project}` : x.summary).child(x.summary),
+      ...(all && !x.mine ? [div().flex_none().max_w(80).truncate().text_size(11).text_color(t.muted).child(x.assignee)] : []),
       ...(withStatus ? [pill(t, x.status, CATEGORY[x.category])] : []),
       ...(x.scope === "none" ? [div().flex_none().text_size(11).text_color(t.dim).child("No cycle")] : []),
     ]);
@@ -627,7 +631,16 @@ export default class Tasks extends View {
         ...this.railSection(t, "lr-here", here.key ?? "This branch", here.issue ? [here.issue] : [], "accent", issueRow("lh", true)),
         ...groups.flatMap((g) => this.railSection(t, `lr-col-${g.c.name}`, g.c.name, byNumber(g.items), CATEGORY[g.items[0].category], issueRow("lc", false))),
       ];
-    return this.railFrame(t, snap, "linear", "Linear", snap?.linear?.cycle, "linear", rows, "No issues assigned to you.");
+    const filter = div().id("linear-filter").flex_none().px(7).h(20).flex().items_center().rounded(5).text_size(11)
+      .bg(t.selected).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip(all ? "Showing everyone's issues. Click for mine." : "Showing my issues. Click for everyone's.")
+      .on_click((_e, cx) => {
+        this.linearAll = !all;
+        localStorage.setItem("linear.all", this.linearAll ? "1" : "0");
+        cx.notify();
+      })
+      .child(all ? "View mine" : "View all");
+    return this.railFrame(t, snap, "linear", "Linear", snap?.linear?.cycle, "linear", rows, all ? "No issues." : "No issues assigned to you.", filter);
   }
 
   // A rail whose integration is switched off: says so, with a way back on.
@@ -728,7 +741,7 @@ export default class Tasks extends View {
       prs: () => this.prTabGroups(t, snap, cx),
     }[this.tab]?.() ?? [];
     const prs = this.tab === "prs" ? groups.reduce((n, g) => n + g.items.length, 0) : null;
-    const counts = { jira: snap?.tickets.filter((x) => x.mine).length, linear: snap?.linear?.issues?.length, prs };
+    const counts = { jira: snap?.tickets.filter((x) => x.mine).length, linear: snap?.linear?.issues?.filter((x) => x.mine).length, prs };
     const rows = groups.flatMap((g) => [
       this.header(t, g.id, g.label, g.items.length, g.tone),
       ...(this.folded.has(g.id) ? [] : g.items.map(g.draw)),

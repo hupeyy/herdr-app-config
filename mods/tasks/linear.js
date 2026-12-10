@@ -1,4 +1,4 @@
-// The board's Linear tab (list, Kanban board and project views, scope and status filters, status
+// The board's Linear tab (list, Kanban board and project views, scope, assignee and status filters, status
 // moves), the "Add a Linear API key" form, and the Linear issue drawer.
 
 import { div, svg } from "gpui-kit";
@@ -23,20 +23,22 @@ const ICON = (name) => (name.includes("/") ? name : `mods/workspace-chrome/${nam
 
 export function prefs() {
   const p = shared(PREFS) ?? {};
-  return { view: p.view ?? "list", columns: p.columns ?? [], scopes: p.scopes ?? ["cycle"] };
+  return { view: p.view ?? "list", assignees: p.assignees ?? ["me"], columns: p.columns ?? [], scopes: p.scopes ?? ["cycle"] };
 }
 const setPrefs = (change) => setShared(PREFS, { ...prefs(), ...change });
 const toggle = (list, item) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 const columnOf = (columns, x) => columns.find((c) => c.stateIds.includes(x.statusId))?.name ?? OTHER;
+const initials = (name) => name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
 export const linearIssues = (snap) => withLinearMoves(snap?.linear?.issues ?? []);
 
 function filtered(snap, search) {
-  const { columns: wanted, scopes } = prefs();
+  const { assignees, columns: wanted, scopes } = prefs();
   const columns = snap.linear.columns ?? [];
   const q = search.trim().toLowerCase();
   return linearIssues(snap).filter((x) =>
     (!scopes.length || scopes.includes(x.scope)) &&
+    (!assignees.length || assignees.some((a) => (a === "me" ? x.mine : x.assignee === a))) &&
     (!wanted.length || wanted.includes(columnOf(columns, x))) &&
     (!q || x.key.toLowerCase().includes(q) || x.summary.toLowerCase().includes(q) || x.project.toLowerCase().includes(q)));
 }
@@ -124,6 +126,7 @@ export function linearToolbar(view, t, snap) {
   const all = linearIssues(snap);
   const columns = snap?.linear?.columns ?? [];
   const names = [...columns.map((c) => c.name).filter((n) => all.some((x) => columnOf(columns, x) === n)), ...(all.some((x) => columnOf(columns, x) === OTHER) ? [OTHER] : [])];
+  const people = [...new Set(all.map((x) => x.assignee))].filter((n) => !all.some((x) => x.mine && x.assignee === n)).sort();
   const countBy = (pred) => all.filter(pred).length;
   return v_flex().px(14).pt(8).pb(6).gap(6).flex_none().border_b(1).border_color(t.border)
     .child(h_flex().gap(8).items_center()
@@ -136,12 +139,20 @@ export function linearToolbar(view, t, snap) {
       .child(h_flex().flex_1().h(28).px(8).gap(6).items_center().rounded(7).border_1().border_color(view.searchFocused ? t.accent : t.input)
         .child(svg("mods/workspace-chrome/search.svg").size(13).text_color(t.dim))
         .child(Input.new(view.linearSearch).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
+      .when(Boolean(snap?.linear?.truncated), (el) => el.child(div().flex_none().text_size(11).text_color(ink(t, "blocked", t.popover))
+        .tooltip("Linear has more issues than the Tasks board fetches. Older ones are missing.").child("Partial list")))
       .child(div().max_w(320).truncate().text_size(11).text_color(t.dim).child(snap?.linear?.cycle || "No active cycle")))
     .child(h_flex().gap(4).items_center()
       .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child("Scope"))
       .children(SCOPES.map(([id, label]) => chip(t, `lsc-${id}`, label, p.scopes.includes(id), () => setPrefs({ scopes: toggle(p.scopes, id) }),
         countBy((x) => x.scope === id))))
       .when(p.scopes.length > 0, (el) => el.child(chip(t, "lsc-all", "Both", false, () => setPrefs({ scopes: [] })))))
+    .child(h_flex().gap(4).items_center().overflow_x_scrollbar()
+      .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child("Assignee"))
+      .child(chip(t, "las-me", "Me", p.assignees.includes("me"), () => setPrefs({ assignees: toggle(p.assignees, "me") }), countBy((x) => x.mine)))
+      .children(people.map((n) => chip(t, `las-${n}`, n === "Unassigned" ? n : initials(n) + " " + n.split(" ")[0], p.assignees.includes(n),
+        () => setPrefs({ assignees: toggle(p.assignees, n) }), countBy((x) => x.assignee === n))))
+      .when(p.assignees.length > 0, (el) => el.child(chip(t, "las-all", "Everyone", false, () => setPrefs({ assignees: [] })))))
     .child(h_flex().gap(4).items_center().overflow_x_scrollbar()
       .child(div().w(64).flex_none().text_size(11).text_color(t.dim).child("Status"))
       .children(names.map((c) => chip(t, `lcol-${c}`, c, p.columns.includes(c), () => setPrefs({ columns: toggle(p.columns, c) }),
@@ -165,6 +176,7 @@ function row(view, t, snap, x, { showProject }) {
     // Only the pill changes the status; the rest of the cell opens the issue like the row.
     .child(h_flex().w(100).flex_none().child(pill(t, x).id(`lst-${x.key}`).cursor_pointer().tooltip(`${x.status}: click to change`)
       .on_click((_e, cx) => { cx.stop_propagation(); view.picking = picking ? null : `l-${x.key}`; cx.notify(); })))
+    .child(div().w(30).flex_none().text_size(11).text_color(t.muted).tooltip(x.assignee).child(initials(x.assignee)))
     .child(div().w(60).flex_none().text_color(x.urgent ? ink(t, "blocked", t.popover) : t.muted).child(x.priority))
     .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.summary))
     .when(showProject && Boolean(x.project), (el) => el.child(div().max_w(220).flex_none().truncate().text_size(11).text_color(t.dim).child(x.project)))
@@ -235,7 +247,8 @@ function boardView(view, t, snap, issues) {
       .when(x.scope === "none", (el) => el.child(div().px(5).h(16).rounded(8).items_center().bg(t.raised).text_size(10).text_color(t.muted).child("No cycle")))
       .when(Boolean(x.moving), (el) => el.child(div().text_color(ink(t, "working", t.surface)).frames(SPINNER, 80)))
       .child(div().flex_1())
-      .child(div().text_color(x.urgent ? ink(t, "blocked", t.surface) : t.dim).child(x.priority)))
+      .child(div().text_color(x.urgent ? ink(t, "blocked", t.surface) : t.dim).child(x.priority))
+      .when(!x.mine, (el) => el.child(div().id(`lcas-${x.key}`).text_color(t.muted).tooltip(x.assignee).child(initials(x.assignee)))))
     .child(div().text_size(12.5).text_color(t.foreground).child(x.summary))
     .when(Boolean(x.project), (el) => el.child(div().text_size(11).truncate().text_color(t.dim).child(x.project)));
   return h_flex().id("lkanban").size_full().min_h(0).gap(10).px(4).pb(4).overflow_x_scrollbar()
@@ -266,7 +279,7 @@ export function linearBody(view, t, snap) {
     return div().p(12).text_color(error ? ink(t, "blocked", t.popover) : t.dim).child(error ?? "Loading Linear…");
   }
   const issues = filtered(snap, view.linearSearch.value());
-  if (!issues.length) return div().p(12).text_color(t.dim).child(linearIssues(snap).length ? "No issues match these filters." : "No Linear issues are assigned to you.");
+  if (!issues.length) return div().p(12).text_color(t.dim).child(linearIssues(snap).length ? "No issues match these filters." : "No Linear issues in your teams.");
   const { view: mode } = prefs();
   if (mode === "board") return boardView(view, t, snap, issues);
   const rows = mode === "project" ? projectView(view, t, snap, issues) : listView(view, t, snap, issues);

@@ -1,5 +1,6 @@
-// Linear issues through Linear's GraphQL API: my issues in the active cycle plus my open issues
-// outside it, the teams' workflow states as columns, one issue in full, status moves and comments.
+// Linear issues through Linear's GraphQL API: my teams' issues in the active cycle plus their open
+// issues outside it (everyone's, like Jira; the UI filters by assignee), the teams' workflow states
+// as columns, one issue in full, status moves and comments.
 // The API key goes to api.linear.app only.
 
 import { exec, home, readTextFile, writeTextFile, shared, setShared, notify } from "herdr";
@@ -65,13 +66,15 @@ async function post(key, query, variables) {
 }
 
 // With no key anywhere, look again at most every 5 minutes (each look starts a shell). A key saved
-// by any copy of the mod (shared KEY_SAVED) is read again at once.
+// by any copy of the mod (shared KEY_SAVED) is read again at once. Parallel calls share one look.
 let lookedAt = 0;
+let looking = null;
 export async function linear(query, variables) {
   if ((shared(KEY_SAVED) ?? 0) > lookedAt || (!apiKey && Date.now() - lookedAt > 300000)) {
     lookedAt = Date.now();
-    apiKey = await findKey();
+    looking = findKey().then((key) => { apiKey = key; });
   }
+  await looking;
   if (!apiKey) throw new NoKey();
   try {
     return await post(apiKey, query, variables);
@@ -106,8 +109,8 @@ fragment issue on Issue {
   labels(first: 10) { nodes { name } }
 }`;
 
-// My issues: everything in an active cycle (done ones too, like a sprint), and open ones outside it.
-const LIST_QUERY = `
+// My teams' issues: everything in an active cycle (done ones too, like a sprint), and open ones outside it.
+const VIEWER_QUERY = `
 query {
   viewer {
     id name
@@ -116,17 +119,26 @@ query {
       activeCycle { id number name startsAt endsAt }
       states(first: 100) { nodes { id name type position } }
     } }
-    assignedIssues(first: 150, orderBy: updatedAt, filter: { or: [
+  }
+}`;
+
+const ISSUES_QUERY = `
+query($after: String) {
+  issues(first: 100, after: $after, orderBy: updatedAt, filter: {
+    team: { members: { some: { isMe: { eq: true } } } },
+    or: [
       { cycle: { isActive: { eq: true } } },
       { state: { type: { nin: ["completed", "canceled"] } } }
-    ] }) { nodes { ...issue } }
-  }
+    ]
+  }) { pageInfo { hasNextPage endCursor } nodes { ...issue } }
 }
 ${ISSUE}`;
 
 // Linear's state types, in board order.
-const TYPE_ORDER = ["triage", "backlog", "unstarted", "started", "completed", "canceled"];
-export const categoryOfType = (type) => (type === "started" ? "indeterminate" : type === "completed" || type === "canceled" ? "done" : "new");
+const TYPE_ORDER = ["triage", "backlog", "unstarted", "started", "completed", "canceled", "duplicate"];
+const DONE_TYPES = new Set(["completed", "canceled", "duplicate"]);
+export const categoryOfType = (type) => (type === "started" ? "indeterminate" : DONE_TYPES.has(type) ? "done" : "new");
+const boardOrder = (type) => (TYPE_ORDER.includes(type) ? TYPE_ORDER.indexOf(type) : TYPE_ORDER.length);
 
 function toIssue(n, me) {
   return {
@@ -156,16 +168,32 @@ function toIssue(n, me) {
 
 const short = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
 
-// { issues, columns, cycle, me } or { needsKey: true }. Columns merge the teams' states by name;
-// each keeps its state id per team, as a move must pick the state of the issue's own team.
+const MAX_PAGES = 10;
+
+// { nodes, truncated }: truncated when MAX_PAGES ran out before the last page.
+async function fetchIssueNodes() {
+  const nodes = [];
+  let after = null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const { issues } = await linear(ISSUES_QUERY, { after });
+    nodes.push(...(issues?.nodes ?? []));
+    if (!issues?.pageInfo?.hasNextPage) return { nodes, truncated: false };
+    after = issues.pageInfo.endCursor;
+  }
+  return { nodes, truncated: true };
+}
+
+// { issues, columns, cycle, me, truncated } or { needsKey: true }. Columns merge the teams' states
+// by name; each keeps its state id per team, as a move must pick the state of the issue's own team.
 export async function fetchLinear() {
-  let data;
-  try { data = await linear(LIST_QUERY); } catch (e) {
+  let v, nodes, truncated;
+  try {
+    [{ viewer: v }, { nodes, truncated }] = await Promise.all([linear(VIEWER_QUERY), fetchIssueNodes()]);
+  } catch (e) {
     if (e.noKey) return { needsKey: true };
     if (e.refused) return { needsKey: true, refused: true };
     throw e;
   }
-  const v = data.viewer;
   const teams = v.teams?.nodes ?? [];
   const byName = new Map();
   for (const team of teams) {
@@ -176,13 +204,14 @@ export async function fetchLinear() {
       byName.set(s.name, c);
     }
   }
-  const columns = [...byName.values()].sort((a, b) => TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || a.position - b.position);
+  const columns = [...byName.values()].sort((a, b) => boardOrder(a.type) - boardOrder(b.type) || a.position - b.position);
   const cycles = teams.filter((x) => x.activeCycle).map((x) => `${x.key} ${x.activeCycle.name || `Cycle ${x.activeCycle.number}`} (${short(x.activeCycle.startsAt)} to ${short(x.activeCycle.endsAt)})`);
   return {
-    issues: (v.assignedIssues?.nodes ?? []).map((n) => toIssue(n, v.id)),
+    issues: nodes.map((n) => toIssue(n, v.id)),
     columns,
     cycle: cycles.join(", "),
     me: v.name ?? "",
+    truncated,
   };
 }
 
