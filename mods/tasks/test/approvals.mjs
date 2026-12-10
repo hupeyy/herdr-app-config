@@ -23,4 +23,12 @@ assert.equal(sum(pr([["BryanLe80", "APPROVED"], ["chasereyn", "CHANGES_REQUESTED
 // Bryan's own PR: Chase holds the first arc, another reviewer with a verdict the second.
 assert.deepEqual(approvalSlots(pr([["chasereyn", "APPROVED"], ["hupey", "APPROVED"]], "BryanLe80")).map((s) => s.who), ["chasereyn", "hupey"]);
 assert.equal(states(pr([["chasereyn", "APPROVED"]], "BryanLe80")), "approved,waiting");
+// Asked again after approving (RP_25_Backend#1824): the old approval no longer counts.
+const asked = (p, ...who) => ({ ...p, askedAgain: who.map((w) => ({ who: w })) });
+const pr1824 = asked(pr([["BryanLe80", "APPROVED"], ["chasereyn", "APPROVED"]]), "chasereyn");
+assert.equal(states(pr1824), "approved,waiting");
+assert.equal(sum(pr1824).verdict, "waiting");
+assert.equal(sum(pr1824, true).verdict, "ready");
+// Asked again after asking for changes: still blocking, never waived.
+assert.equal(states(asked(pr([["BryanLe80", "APPROVED"], ["chasereyn", "CHANGES_REQUESTED"]]), "chasereyn"), true), "approved,changes");
 console.log("approvals: ok");

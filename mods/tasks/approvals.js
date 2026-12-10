@@ -6,7 +6,12 @@ export const REVIEWERS = ["BryanLe80", "chasereyn"];
 // who left a verdict. state: approved | changes | waiting | waived (a slot one-is-enough skips).
 export function approvalSlots(pr, oneIsEnough) {
   const reviewers = (pr.reviewers ?? []).filter((r) => r.who !== pr.author);
-  const verdictOf = (who) => reviewers.find((r) => r.who === who)?.state;
+  // A re-review request after an approval resets it (GitHub keeps counting it). A changes request stays.
+  const askedAgain = new Set((pr.askedAgain ?? []).map((a) => a.who));
+  const verdictOf = (who) => {
+    const state = reviewers.find((r) => r.who === who)?.state;
+    return state === "APPROVED" && askedAgain.has(who) ? null : state;
+  };
   const named = REVIEWERS.filter((who) => who !== pr.author);
   const others = reviewers.filter((r) => !named.includes(r.who) && ["APPROVED", "CHANGES_REQUESTED"].includes(r.state)).map((r) => r.who);
   const who = [...named, ...others].slice(0, 2);
