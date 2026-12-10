@@ -122,11 +122,9 @@ const CENTER_TONE = { ready: "done", changes: "blocked", waiting: "muted" };
 function approvalRing(t, slots, sum, size) {
   const arc = (side, s) => svg(TASK_ICON(`ring-${side}${s.state === "waived" ? "-waived" : ""}`)).size(size).absolute().inset_0()
     .text_color(ink(t, ARC_TONE[s.state], paper));
-  const center = sum.verdict === "waiting"
-    ? div().absolute().inset_0().flex().items_center().justify_center().text_size(size * 0.5).font_bold()
-      .text_color(ink(t, "muted", paper)).child(String(sum.approved))
-    : svg(TASK_ICON(sum.verdict === "ready" ? "ring-check" : "ring-x")).size(size).absolute().inset_0()
-      .text_color(ink(t, CENTER_TONE[sum.verdict], paper));
+  // Glyphs, not text: text centres by its line box, which sat the digit off-centre. The count is 0 or 1.
+  const glyph = { ready: "ring-check", changes: "ring-x", waiting: `ring-${sum.approved}` }[sum.verdict];
+  const center = svg(TASK_ICON(glyph)).size(size).absolute().inset_0().text_color(ink(t, CENTER_TONE[sum.verdict], paper));
   return div().relative().size(size).flex_none().child(arc("left", slots[0])).child(arc("right", slots[1])).child(center);
 }
 
