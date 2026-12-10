@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { fold, isPending, nextId, ordered, outcomeName, OUTCOMES, parsePr, prLabel, prsLabel, undelivered } from "../mods/developer-tools/pr-store.js";
+import { fold, isPending, nextId, ordered, outcomeName, OUTCOMES, parsePr, POST_LABEL, POSTED_LABEL, prLabel, prsLabel, undelivered } from "../mods/developer-tools/pr-store.js";
 import { oneLine } from "./decide.mjs";
 import { answerCommand, askerOf, deliveryText as sentText, need, parse, print, reviewStore } from "./review-queue.mjs";
 
@@ -28,7 +28,8 @@ export const REVIEW_USAGE = `PR reviews for Alex (checked in Developer tools > R
   hx review posted <R-n> [--url <review url>]   after posting an approved review
   hx review list [--pending] [--json]
   hx review show <R-n> [--json]        the whole draft, its status and Alex's answer
-  hx review approve <R-n> [note...] | reject <R-n> <note...> | deliver <R-n> | withdraw <R-n> --reason "<why>"
+  hx review approve <R-n> [note...] [--outcome <other outcome>] | reject <R-n> <note...> (send back to the agent)
+  hx review deliver <R-n> | withdraw <R-n> --reason "<why>"
   The store is ~/.claude/reviews/reviews.jsonl (append-only); --store <file> or HX_REVIEWS uses another.`;
 
 function readText(path, what) {
@@ -59,16 +60,29 @@ function readComments(path, prs) {
   });
 }
 
+// What the agent posts for each outcome. The drafted text stays as it is; only the event changes.
+const POST_HOW = {
+  approve: "Submit the review with event APPROVE, with the drafted body and comments (none if there are none).",
+  comment: "Submit the drafted body and comments as one review with event COMMENT.",
+  "request-changes": "Submit the drafted body and comments as one review with event REQUEST_CHANGES.",
+  "fix-approve": "Fix the findings in the PR worktree (a failing test first for a behaviour fix), show Alex the diff and ask before pushing; after the push, approve with a one-line body that lists what was fixed.",
+};
+
 function message(r) {
-  const head = `PR review ${r.id} for ${prsLabel(r)} (${outcomeName(r)}, ${r.comments.length} comment${r.comments.length === 1 ? "" : "s"})`;
+  const head = `PR review ${r.id} for ${prsLabel(r)} (${r.comments.length} comment${r.comments.length === 1 ? "" : "s"})`;
   const note = r.verdict_note ? `: "${oneLine(r.verdict_note)}"` : "";
-  // Alex approved this exact text: a note that asks for a change means a new draft, not an edit while posting.
-  if (r.status === "approved") return `${head} -> approved by ${r.answered_by}${note}. Post it now exactly as drafted (hx review show ${r.id}), then run: hx review posted ${r.id}.${note ? ` If the note asks for a change, do not post: send the changed draft with hx review add ... --replaces ${r.id}.` : ""}`;
-  return `${head} -> rejected by ${r.answered_by}${note}. Do not post it. Change the draft, then hx review add ... --replaces ${r.id}.`;
+  if (r.status === "approved") {
+    const changed = r.outcome !== r.drafted ? ` ${r.answered_by} changed the outcome from ${OUTCOMES[r.drafted]} to ${OUTCOMES[r.outcome]}.` : "";
+    // Alex approved this exact text: a note that asks for a change means a new draft, not an edit while posting.
+    return `${head} -> ${r.answered_by} chose "${POST_LABEL[r.outcome]}"${note}.${changed} ${POST_HOW[r.outcome]} The text is in hx review show ${r.id}; post it as drafted, then run: hx review posted ${r.id}.${note ? ` If the note asks for a change to the text, do not post: send the changed draft with hx review add ... --replaces ${r.id}.` : ""}`;
+  }
+  return `${head} -> sent back by ${r.answered_by}${note}. Do not post it. Change the draft, then hx review add ... --replaces ${r.id}.`;
 }
 
 const stateText = (r) => (r.status === "pending" ? "pending"
-  : `${r.status}${r.verdict_note ? `: ${oneLine(r.verdict_note)}` : ""}${undelivered(r) ? " [NOT delivered]" : ""}`);
+  : r.status === "posted" ? `posted: ${POSTED_LABEL[r.outcome]}`
+  : r.status === "rejected" ? `sent back${r.verdict_note ? `: ${oneLine(r.verdict_note)}` : ""}${undelivered(r) ? " [NOT delivered]" : ""}`
+  : `${r.status === "approved" ? `approved: ${POST_LABEL[r.outcome]}` : r.status}${r.verdict_note ? `: ${oneLine(r.verdict_note)}` : ""}${undelivered(r) ? " [NOT delivered]" : ""}`);
 
 function listText(records) {
   if (!records.length) return "no PR reviews";
@@ -79,7 +93,7 @@ function showText(r) {
   return [
     `${r.id}  ${stateText(r)}`,
     `PRs:      ${r.prs.map((p) => p.url).join("  ")}`,
-    `Outcome:  ${outcomeName(r)}${r.risk ? `  (risk:${r.risk})` : ""}`,
+    `Outcome:  ${outcomeName(r)}${r.outcome !== r.drafted ? ` (drafted as ${OUTCOMES[r.drafted]})` : ""}${r.risk ? `  (risk:${r.risk})` : ""}`,
     `Result:   ${r.result}`,
     ...(r.batch ? [`Batch:    ${r.batch}`] : []),
     ...(r.replaces ? [`Replaces: ${r.replaces}`] : []),
@@ -146,7 +160,12 @@ export function review(argv, hx) {
     return print(opt, { id: e.id }, `${e.id} posted`);
   }
 
-  if (answerCommand(hx, store, sub, rest, opt, { isPending, message, retry: "hx review deliver <id>" })) return;
+  if (answerCommand(hx, store, sub, rest, opt, { isPending, message, retry: "hx review deliver <id>", approveFields: (o) => {
+    if (o.outcome === undefined) return {};
+    const outcome = o.outcome.toLowerCase();
+    if (!OUTCOMES[outcome]) throw new Error(`--outcome is ${Object.keys(OUTCOMES).join(", ")}, not ${o.outcome}`);
+    return { outcome };
+  } })) return;
 
   throw new Error(`unknown: hx review ${sub} (hx help)`);
 }

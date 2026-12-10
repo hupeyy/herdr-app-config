@@ -12,11 +12,22 @@ export const OUTCOMES = {
   "fix-approve": "Fix and approve",
 };
 
+// What the main button says, and the Status word once GitHub has it.
+export const POST_LABEL = {
+  approve: "Post approval",
+  comment: "Post comments",
+  "request-changes": "Post changes requested",
+  "fix-approve": "Fix, then approve",
+};
+export const POSTED_LABEL = { approve: "Approved", comment: "Commented", "request-changes": "Changes requested", "fix-approve": "Fixed, approved" };
+
+// Alex can pick another outcome when approving; `drafted` keeps what the agent proposed.
 export const fold = (text) => foldReviews(text, (e) => ({
-  prs: e.prs ?? [], risk: e.risk ?? null, result: e.result ?? "", outcome: e.outcome ?? "comment",
+  prs: e.prs ?? [], risk: e.risk ?? null, result: e.result ?? "", outcome: e.outcome ?? "comment", drafted: e.outcome ?? "comment",
   body: e.body ?? "", comments: e.comments ?? [], batch: e.batch ?? null, posted_at: null, posted_url: null,
 }), (r, e) => {
-  if (e.ev === "posted" && r.status === "approved") Object.assign(r, { status: "posted", posted_at: e.at, posted_url: e.url ?? null });
+  if (e.ev === "approve" && OUTCOMES[e.outcome]) r.outcome = e.outcome;
+  else if (e.ev === "posted" && r.status === "approved") Object.assign(r, { status: "posted", posted_at: e.at, posted_url: e.url ?? null });
 });
 
 export const nextId = (records) => next(records, "R");

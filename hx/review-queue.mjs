@@ -71,15 +71,16 @@ export function deliver(hx, store, r, text) {
 export const deliveryText = (d, retry) => (d.ok ? `sent to ${d.name ?? d.to}${d.fallback ? ` (${d.fallback})` : ""}`
   : `NOT delivered${d.to ? ` to ${d.name ?? d.to}` : ""}: ${d.error}. Retry: ${retry}`);
 
-// approve, reject, deliver and withdraw work the same for every queue.
-export function answerCommand(hx, store, sub, rest, opt, { isPending, message, retry }) {
+// approve, reject, deliver and withdraw work the same for every queue. `approveFields(opt, record)`
+// adds a queue's own fields to the approve event.
+export function answerCommand(hx, store, sub, rest, opt, { isPending, message, retry, approveFields = () => ({}) }) {
   if (sub === "approve" || sub === "reject") {
     const note = rest.slice(1).join(" ").trim();
     if (sub === "reject") need(note, "a note that says what to fix");
     const e = store.append((records) => {
       const r = store.get(records, need(rest[0], "an id"));
       if (!isPending(r)) throw new hx.Refused(`${r.id} is already ${r.status}`);
-      return { ev: sub, id: r.id, note, by: opt.by ?? "Alex" };
+      return { ev: sub, id: r.id, note, by: opt.by ?? "Alex", ...(sub === "approve" ? approveFields(opt, r) : {}) };
     });
     const status = sub === "approve" ? "approved" : "rejected";
     const r = store.get(store.read(), e.id);

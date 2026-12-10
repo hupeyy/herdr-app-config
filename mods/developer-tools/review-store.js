@@ -6,7 +6,8 @@ export const idNumber = (id) => Number(String(id).replace(/^[A-Z]+-/, "")) || 0;
 
 // Events in file order -> records by id. An unparseable line (a write in progress) and an event
 // for an unknown id are skipped. `shape(addEvent)` gives the item's own fields; `more(record,
-// event)` handles events beyond add, approve, reject, withdraw and delivery.
+// event)` handles events beyond add, approve, reject, withdraw and delivery, and also sees an
+// approve or reject after it applies, for fields the answer carries.
 export function foldReviews(text, shape, more = () => {}) {
   const byId = new Map();
   for (const line of String(text ?? "").split("\n")) {
@@ -24,9 +25,11 @@ export function foldReviews(text, shape, more = () => {}) {
     if (!r) continue;
     if ((e.ev === "approve" || e.ev === "reject") && r.status === "pending") {
       Object.assign(r, { status: e.ev === "approve" ? "approved" : "rejected", verdict_note: e.note || null, answered_at: e.at, answered_by: e.by ?? "Alex", delivery: null });
+      more(r, e);
     } else if (e.ev === "withdraw" && r.status === "pending") Object.assign(r, { status: "withdrawn", verdict_note: e.reason ?? "", answered_at: e.at });
     else if (e.ev === "delivery" && r.status === e.of) r.delivery = { to: e.to, name: e.name ?? null, ok: e.ok, error: e.error ?? null, fallback: e.fallback ?? null, at: e.at };
-    else more(r, e);
+    // An approve or reject that comes after the answer is ignored, so it cannot change answer fields.
+    else if (e.ev !== "approve" && e.ev !== "reject") more(r, e);
   }
   return [...byId.values()];
 }
