@@ -123,6 +123,6 @@ cards.
 |---|---|
 | `menu-spaces` | Right-click menu for the cards: edit, lock, close. |
 | `agents-space` | Agents list limited to the active dev workspace, so next/previous agent keys stay inside it. |
-| `media` | The media viewer. A click on an image or video in a Jira, PR or Linear body, or on a proof file, opens it as a dialog: as large as the window allows, arrow keys step through the page's other media, Esc closes. Herdr draws no video, so Play opens it in mpv (`brew install mpv`), a borderless window on top of herdr with sound and seeking; Esc or q closes it. |
+| `media` | The media viewer. A click on an image or video in a Jira, PR or Linear body, or on a proof file, opens it as a dialog: as large as the window allows, arrow keys step through the page's other media, Esc closes. Herdr has no video element, so Play runs `play.py` (mpv, `brew install mpv`, drawing with kitty graphics) in a background terminal and peeks it over the tab: space pauses, arrows seek, m mutes, Esc or q ends it. |
 | `hibernate` | Invisible. Every 5 minutes it puts idle Claude panes to sleep (`claude/hibernate.mjs`) to save memory, and wakes one in place when it is selected. The switch is in the Settings menu. |
 | `browser` | A browser tab. Herdr has no web view, so `hx/browser.mjs` runs one shared headless Chrome and the tab draws its screencast frames, sending clicks, scrolling and keys back. Agents drive the same page with `hx browser ...`. |

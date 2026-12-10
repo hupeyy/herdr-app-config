@@ -3,30 +3,38 @@
 //   openOverlay({ mod: "media", kind: "dialog", width: 0.94, height: 0.94, frame: "none",
 //     props: { index, items: [{ kind: "image" | "gif" | "video", path, name, w, h, url, poster }] } })
 // path is relative to the app home (what image() takes). url, when set, is where the media lives
-// online. herdr draws no video, so a video shows its poster here and plays in mpv, a borderless
-// window on top of herdr (with sound, seeking and mpv's own controls). Esc or q closes it.
+// online. herdr has no video element, so Play runs play.py (mpv drawing with kitty graphics) in a
+// background terminal and peeks that terminal over the tab: sound, seeking (arrows), pause (space).
+// Esc or q ends it. A window outside herdr cannot work: herdr runs fullscreen, and macOS shows no
+// other app's window over a fullscreen Space.
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, appHome, props, closeOverlay, theme } from "herdr";
+import { exec, appHome, props, closeOverlay, theme, terminals, run } from "herdr";
 
-const MPV = ["/opt/homebrew/bin/mpv", "/usr/local/bin/mpv"];
-const TITLE = "herdr-media";
+const NAME = "herdr-media";
 const BAR = 44;
+const pause = (s) => exec("sleep", [String(s)]).catch(() => null);
 
-// One player at a time: a new Play replaces the open one. The shell starts mpv and returns at
-// once, so the viewer stays responsive while the video plays.
-const LAUNCH = `pkill -f -- '--title=${TITLE}'
-for p in ${MPV.join(" ")}; do [ -x "$p" ] && { nohup "$p" "$@" </dev/null >/dev/null 2>&1 & exit 0; }; done
-exit 127`;
-
+// One player at a time: a new Play ends the open one (terminal names are unique).
 async function play(path) {
-  const r = await exec("/bin/sh", ["-c", LAUNCH, "sh",
-    `--title=${TITLE}`, "--no-border", "--ontop", "--on-all-workspaces", "--autofit=90%x90%", "--geometry=50%:50%",
-    "--force-window=immediate", "--focus-on=open", "--keep-open=no", "--no-terminal", "--osc=yes",
-    `--input-conf=${appHome()}/mods/media/mpv-input.conf`, `${appHome()}/${path}`]);
-  if (r.code === 127) throw new Error("mpv is not installed (brew install mpv)");
-  if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}`);
+  await exec("hc", ["kill", NAME]).catch(() => null);
+  const start = () => exec("hc", ["run", "--json", "--bg", "--no-parent", "--no-notify", "--rm", "--name", NAME,
+    "--cwd", `${appHome()}/mods/media`, "--", "/usr/bin/python3", "-B", `${appHome()}/mods/media/play.py`, `${appHome()}/${path}`]);
+  let r = await start();
+  // A killed player holds its name until it has exited.
+  for (let i = 0; i < 10 && r.code !== 0 && /name_taken/.test(r.stdout + r.stderr); i++) {
+    await pause(0.1);
+    r = await start();
+  }
+  const address = r.code === 0 ? JSON.parse(r.stdout).address : null;
+  if (!address) throw new Error(r.stderr.trim() || r.stdout.trim() || `hc run: exit ${r.code}`);
+  // The window learns of a new terminal a moment after core starts it.
+  for (let i = 0; i < 20; i++) {
+    if (terminals().some((t) => t.address === address)) return run("terminal.peek", { terminal: address });
+    await pause(0.15);
+  }
+  throw new Error("The player started but herdr did not show it.");
 }
 
 export default class Media extends View {
@@ -117,7 +125,7 @@ export default class Media extends View {
     if (!picture) return note(item.kind === "video" ? "No poster for this video: press Play." : "This image is not downloaded yet.");
     const { w, h } = this.fit(item.w, item.h);
     if (item.kind !== "video") return image(picture).w(w).h(h);
-    return div().id("poster").relative().w(w).h(h).cursor_pointer().tooltip("Play in mpv")
+    return div().id("poster").relative().w(w).h(h).cursor_pointer().tooltip("Play")
       .on_click((_e, cx) => this.play(cx))
       .child(image(picture).w(w).h(h))
       .child(div().absolute().inset_0().flex().items_center().justify_center()
