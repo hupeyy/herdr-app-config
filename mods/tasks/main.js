@@ -247,7 +247,9 @@ export default class Tasks extends View {
   // dev workspace's Jira or GitHub button), or one of the board's lists ({ tab }).
   // A request from a dev workspace's button carries `workspace`: the tabs left open for other
   // workspaces close first (pinned ones stay), so the strip shows that workspace's tickets and PRs.
+  // `clear` closes every unpinned tab first (Developer tools > Reviews, Open all pending).
   takeRequest(target) {
+    if (target?.clear) this.closeUnpinned();
     if (target?.workspace) this.keepWorkspace(target.workspace);
     if (target?.targets) this.openTabs(target.targets.map((x) => ({ ...this.retarget(x), workspace: target.workspace })));
     else if (target?.tab && PRESETS[target.tab]) { setPrPrefs(PRESETS[target.tab]); this.tab = "prs"; this.detail = null; }
@@ -275,6 +277,12 @@ export default class Tasks extends View {
 
   keepWorkspace(workspace) {
     this.open = this.open.filter((o) => o.pinned || o.workspace === workspace);
+    setShared(OPEN, this.open);
+    if (this.detail && !this.open.some((o) => tabId(o) === tabId(this.detail))) this.show(null);
+  }
+
+  closeUnpinned() {
+    this.open = this.open.filter((o) => o.pinned);
     setShared(OPEN, this.open);
     if (this.detail && !this.open.some((o) => tabId(o) === tabId(this.detail))) this.show(null);
   }
@@ -346,12 +354,7 @@ export default class Tasks extends View {
       .when(this.open.filter((o) => !o.pinned).length > 1, (el) => el.child(div().id("close-all-tabs").px(8).h(26).flex_none()
         .flex().items_center().rounded(6).text_size(11.5).text_color(t.dim).cursor_pointer().tooltip("Close every tab that is not pinned")
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => {
-          this.open = this.open.filter((o) => o.pinned);
-          setShared(OPEN, this.open);
-          if (this.detail && !this.open.some((o) => tabId(o) === tabId(this.detail))) this.show(null);
-          cx.notify();
-        })
+        .on_click((_e, cx) => { this.closeUnpinned(); cx.notify(); })
         .child("Close all")))
       .when(Boolean(props()?.overlay), (el) => el.child(div().id("close-board").size(26).flex_none().flex().items_center().justify_center()
         .rounded(6).text_color(t.dim).cursor_pointer().tooltip("Close (Esc)")

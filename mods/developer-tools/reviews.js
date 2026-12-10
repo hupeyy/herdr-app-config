@@ -3,11 +3,19 @@
 // the agent, which posts an approved review on GitHub and records that it did.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { exec, home, appHome, theme, watchFolder, readTextFile, checking } from "herdr";
+import { exec, home, appHome, theme, watchFolder, readTextFile, checking, shared, setShared, run } from "herdr";
 import { fold, isPending, ordered, undelivered, prsLabel, outcomeName, isBareApprove } from "./pr-store.js";
 
 const STORE = () => `${home()}/.claude/reviews/reviews.jsonl`;
 const HX = () => `${appHome()}/hx/hx.mjs`;
+const TASKS_LEASE_MS = 40000;
+
+// Opens each PR as a tab in the Tasks panel after closing its unpinned tabs; opens the panel when it is shut.
+function openInTasks(prs) {
+  const open = Date.now() - (shared("tasks.board")?.at ?? 0) < TASKS_LEASE_MS;
+  setShared("tasks.request", { target: { clear: true, targets: prs.map((p) => ({ kind: "pr", url: p.url })) }, at: Date.now() });
+  if (!open) run("mod.open", { name: "tasks" });
+}
 
 const pr = (repo, number) => ({ repo, number, url: `https://github.com/ripplepoint/${repo}/pull/${number}` });
 const SAMPLE = [
@@ -160,8 +168,8 @@ export function reviewsSection(view, cx) {
   return v_flex().flex_1().min_h(0)
     .child(h_flex().h(40).px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().text_size(12).text_color(t.muted).child(pending.length ? `${pending.length} waiting for you` : "Nothing waiting"))
-      .when(pending.length > 0, (el) => el.child(view.button("open-all", "Open all pending", (cx) => pending.flatMap((r) => r.prs).forEach((p) => cx.open_url(p.url)),
-        { tooltip: "Opens every waiting PR in the browser" })))
+      .when(pending.length > 0, (el) => el.child(view.button("open-all", "Open all pending", () => openInTasks(pending.flatMap((r) => r.prs)),
+        { tooltip: "Closes the Tasks panel's unpinned tabs and opens each waiting PR there" })))
       .when(bare.length > 0, (el) => el.child(view.button("approve-bare", all ? "Sending…" : `Approve all no body (${bare.length})`, (cx) => approveAllBare(view, bare, cx),
         { tooltip: "Approves each waiting review that posts a bare APPROVE with no body and no comments" }))))
     .child(h_flex().flex_1().min_h(0).items_start()
