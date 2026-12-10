@@ -26,6 +26,7 @@ import { toolbar, jiraBody } from "./jira.js";
 import { ink, onFill } from "./colors.js";
 import { brand } from "./brand.js";
 import { PR_ACTIONS, prActions, ownMenu, openPrMenu } from "./pr-menu.js";
+import { approvalSlots, approvalSummary } from "./approvals.js";
 import { PRESETS, setPrPrefs, prData, filteredPrs, prGroupsOf, prToolbar } from "./prs.js";
 import { INTEGRATIONS, integrations, setEnabled } from "./integrations.js";
 import { moveIssue } from "./linear-data.js";
@@ -43,15 +44,7 @@ let paper = null;
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const CI = { SUCCESS: ["✓", "passing", "done"], FAILURE: ["✗", "failing", "blocked"], ERROR: ["✗", "error", "blocked"], PENDING: ["●", "running", "working"], EXPECTED: ["●", "waiting", "working"] };
-// A PR's review state as an icon (a word too on the board): [icon, word, tone].
 const TASK_ICON = (name) => `mods/tasks/icons/${name}.svg`;
-const REVIEW = {
-  APPROVED: [ICON("circle-check"), "approved", "done"],
-  CHANGES_REQUESTED: [TASK_ICON("file-diff"), "changes", "blocked"],
-  REREQUESTED: [TASK_ICON("refresh-cw"), "re-requested", "working"],
-  REVIEW_REQUIRED: [TASK_ICON("eye"), "in review", "muted"],
-  DRAFT: [ICON("square-pen"), "draft", "dim"],
-};
 const CATEGORY = { indeterminate: "working", done: "done", new: "muted" };
 const CATEGORY_ORDER = { indeterminate: 0, new: 1, done: 2 };
 // The board's tabs, each shown only while its integration is on.
@@ -112,27 +105,55 @@ const conflictChip = (t, pr) => (pr.conflicts
 
 const names = (list) => list.map((x) => x.who).join(", ");
 
-// Who and when, for the badge's tooltip.
-function reviewTip(pr, state) {
-  const by = (s) => (pr.reviewers ?? []).filter((r) => r.state === s);
-  if (state === "DRAFT") return "Draft: not ready for review";
-  if (state === "APPROVED") return by("APPROVED").length ? `Approved by ${names(by("APPROVED"))}` : "Approved";
-  if (state === "CHANGES_REQUESTED") return `Changes requested${by("CHANGES_REQUESTED").length ? ` by ${names(by("CHANGES_REQUESTED"))}` : ""}`;
-  if (state === "REREQUESTED") {
-    return `Review requested again from ${pr.askedAgain.map((a) => `${a.who} (${a.was === "CHANGES_REQUESTED" ? "asked for changes" : a.was.toLowerCase()} before), on ${day(a.at)}`).join("; ")}. Waiting on them.`;
-  }
-  return "Waiting for review";
+// PRs Alex marked "one approval is enough", by URL.
+const ONE_OK = "tasks.oneApproval";
+const oneIsEnough = (url) => Boolean((shared(ONE_OK) ?? {})[url]);
+function toggleOneIsEnough(url) {
+  const marks = { ...(shared(ONE_OK) ?? {}) };
+  if (marks[url]) delete marks[url]; else marks[url] = Date.now();
+  setShared(ONE_OK, marks);
 }
 
-// The rail shows the icon alone; the board (long) adds the word.
+const ARC_TONE = { approved: "done", changes: "blocked", waiting: "dim", waived: "dim" };
+const SLOT_WORD = { approved: "approved", changes: "asked for changes", waiting: "not yet", waived: "not needed" };
+const CENTER_TONE = { ready: "done", changes: "blocked", waiting: "muted" };
+
+// The approval ring: one arc per reviewer, the verdict or the count in its middle.
+function approvalRing(t, slots, sum, size) {
+  const arc = (side, s) => svg(TASK_ICON(`ring-${side}${s.state === "waived" ? "-waived" : ""}`)).size(size).absolute().inset_0()
+    .text_color(ink(t, ARC_TONE[s.state], paper));
+  const center = sum.verdict === "waiting"
+    ? div().absolute().inset_0().flex().items_center().justify_center().text_size(size * 0.5).font_bold()
+      .text_color(ink(t, "muted", paper)).child(String(sum.approved))
+    : svg(TASK_ICON(sum.verdict === "ready" ? "ring-check" : "ring-x")).size(size).absolute().inset_0()
+      .text_color(ink(t, CENTER_TONE[sum.verdict], paper));
+  return div().relative().size(size).flex_none().child(arc("left", slots[0])).child(arc("right", slots[1])).child(center);
+}
+
+function approvalTip(pr, slots, sum, oneOk) {
+  const who = slots.filter((s) => s.who && s.state !== "waived").map((s) => `${s.who}: ${SLOT_WORD[s.state]}`).join(", ");
+  const rule = oneOk ? "Alex said one approval is enough" : "Needs two approvals";
+  const again = pr.askedAgain?.length ? `. Asked again: ${names(pr.askedAgain)}` : "";
+  return `${sum.approved} of ${sum.needed} approvals (${rule})${who ? `. ${who}` : ""}${again}`;
+}
+
+// The rail shows the icon alone; the board (long) adds the word. Drafts keep the draft icon.
 const reviewBadge = (t, pr, long) => {
-  const state = pr.draft ? "DRAFT" : pr.review || "REVIEW_REQUIRED";
-  const [icon, word, tone] = REVIEW[state] ?? REVIEW.REVIEW_REQUIRED;
-  const tip = reviewTip(pr, state);
-  return h_flex().id(`rv-${pr.url}`).flex_none().gap(5).items_center().text_color(ink(t, tone, paper))
+  if (pr.draft) {
+    const tip = "Draft: not ready for review";
+    return h_flex().id(`rv-${pr.url}`).flex_none().gap(5).items_center().text_color(ink(t, "dim", paper))
+      .role("image").accessibility_label(tip).tooltip(tip)
+      .child(svg(ICON("square-pen")).size(13).flex_none())
+      .when(Boolean(long), (el) => el.child(div().text_size(11.5).child("draft")));
+  }
+  const oneOk = oneIsEnough(pr.url);
+  const slots = approvalSlots(pr, oneOk);
+  const sum = approvalSummary(slots);
+  const tip = approvalTip(pr, slots, sum, oneOk);
+  return h_flex().id(`rv-${pr.url}`).flex_none().gap(5).items_center().text_color(ink(t, CENTER_TONE[sum.verdict], paper))
     .role("image").accessibility_label(tip).tooltip(tip)
-    .child(svg(icon).size(13).flex_none())
-    .when(Boolean(long), (el) => el.child(div().text_size(11.5).child(word)));
+    .child(approvalRing(t, slots, sum, 16))
+    .when(Boolean(long), (el) => el.child(div().text_size(11.5).child(sum.word)));
 };
 
 // My own review on a PR someone else wrote: re-requested (asked again after I reviewed) wins over
@@ -867,6 +888,7 @@ export default class Tasks extends View {
     const pr = this.prMenu;
     const a = PR_ACTIONS[kind];
     if (this.busy) return;
+    if (a.local) { toggleOneIsEnough(pr.url); closeOverlay(props()?.overlay); return; }
     if (a.confirm && this.confirming !== kind) { this.confirming = kind; cx.notify(); return; }
     this.busy = kind;
     cx.notify();
@@ -902,7 +924,8 @@ export default class Tasks extends View {
         const confirming = this.confirming === kind;
         const danger = confirming && kind === "close";
         const tone = danger ? ink(t, "blocked", t.popover) : null;
-        const label = this.busy === kind ? `${a.busy}…` : confirming ? `Confirm: ${a.label.toLowerCase()} #${pr.number}` : a.label;
+        const label = this.busy === kind ? `${a.busy}…` : confirming ? `Confirm: ${a.label.toLowerCase()} #${pr.number}`
+          : a.undo && oneIsEnough(pr.url) ? a.undo : a.label;
         return h_flex().id(`pm-${kind}`).h(31).px(8).gap(9).rounded(7).items_center()
           .text_color(tone ?? t.foreground)
           .when(i === this.at || confirming, (el) => el.bg(t.selected))

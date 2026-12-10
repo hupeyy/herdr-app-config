@@ -8,9 +8,10 @@ export const PR_ACTIONS = {
   draft: { label: "Convert to draft", icon: "square-pen", busy: "Converting", done: "Converted to draft" },
   ready: { label: "Mark ready for review", icon: "circle-check", busy: "Marking ready", done: "Ready for review" },
   close: { label: "Close pull request", icon: "x", busy: "Closing", done: "Closed", confirm: true },
+  oneOk: { label: "One approval is enough", undo: "Needs two approvals", icon: "check", local: true },
 };
 
-export const prActions = (pr) => (pr.draft ? ["ready", "close"] : ["merge", "draft", "close"]);
+export const prActions = (pr) => (pr.draft ? ["ready", "oneOk", "close"] : ["merge", "oneOk", "draft", "close"]);
 
 export const ownMenu = (me, pr) => (pr.author && pr.author === me
   ? { url: pr.url, number: pr.number, repo: pr.repo, title: pr.title, draft: pr.draft } : null);
