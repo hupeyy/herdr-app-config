@@ -1,10 +1,11 @@
-// Developer tools (ctrl-shift-d): local dev servers, the side panel's switches, and QA proofs and ticket drafts for review.
+// Developer tools (ctrl-shift-d): local dev servers, the side panel's switches, and QA proofs, ticket drafts and PR reviews for review.
 // props.view "compact" is the side panel's Servers item: dots and links only.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, closeOverlay, run, shared, setShared, layout, notify, window, checking } from "herdr";
 import { initProofs, proofsSection, pendingProofs } from "./proofs.js";
 import { initTickets, ticketsSection, pendingTickets } from "./tickets.js";
+import { initReviews, reviewsSection, pendingReviews } from "./reviews.js";
 import { APPS, SERVERS, url, probe, worktrees, treeName, start, stop, restart, openInChrome } from "./servers.js";
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -43,7 +44,7 @@ export default class DeveloperTools extends View {
     this.busy = {};        // id -> true while an action runs
     this.history = {};     // id -> last BARS samples: ms, "silent" (listening, no answer), or null (down)
     this.last = 0;
-    if (!this.compact) { initProofs(this, cx); initTickets(this, cx); }
+    if (!this.compact) { initProofs(this, cx); initTickets(this, cx); initReviews(this, cx); }
     if (checking()) return;
     this.refresh(cx);
     if (!this.compact) this.loadTrees(cx);
@@ -367,6 +368,7 @@ export default class DeveloperTools extends View {
         .child(tab("side", "Side panel"))
         .child(tab("proofs", pendingProofs(this) ? `Proofs (${pendingProofs(this)})` : "Proofs"))
         .child(tab("tickets", pendingTickets(this) ? `Tickets (${pendingTickets(this)})` : "Tickets"))
+        .child(tab("reviews", pendingReviews(this) ? `Reviews (${pendingReviews(this)})` : "Reviews"))
         .child(div().flex_1())
         .when(Boolean(props()?.overlay), (el) => el.child(div().id("close").size(26).flex().items_center().justify_center().rounded(6)
           .text_color(t.dim).cursor_pointer().tooltip("Close (Esc)").hover((x) => x.bg(t.hover).text_color(t.foreground))
@@ -374,6 +376,6 @@ export default class DeveloperTools extends View {
           .on_click(() => closeOverlay(props().overlay))
           .child(svg(ICON("x")).size(14)))))
       .child(this.section === "side" ? this.sidePanelSection() : this.section === "proofs" ? proofsSection(this, cx)
-        : this.section === "tickets" ? ticketsSection(this, cx) : this.serversSection());
+        : this.section === "tickets" ? ticketsSection(this, cx) : this.section === "reviews" ? reviewsSection(this, cx) : this.serversSection());
   }
 }

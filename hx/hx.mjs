@@ -13,6 +13,7 @@ import { nameOf } from "../mods/space-panel/pokemon-names.js";
 import { decide, DECIDE_USAGE } from "./decide.mjs";
 import { proof, PROOF_USAGE } from "./proof.mjs";
 import { ticket, TICKET_USAGE } from "./ticket.mjs";
+import { review, REVIEW_USAGE } from "./review.mjs";
 
 const HOME = join(homedir(), ".config", "herdr-app");
 const BRIDGE = join(HOME, "data", "hx");
@@ -67,6 +68,8 @@ ${DECIDE_USAGE}
 ${PROOF_USAGE}
 
 ${TICKET_USAGE}
+
+${REVIEW_USAGE}
 
 --agent defaults to "claude" when --task is given. Exit codes: 0 ok, 1 error, 2 refused.`;
 
@@ -347,6 +350,7 @@ async function main(argv) {
   if (argv[0] === "decide") return decide(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
   if (argv[0] === "proof") return proof(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
   if (argv[0] === "ticket") return ticket(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
+  if (argv[0] === "review") return review(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
   const [cmd, sub, ...rest] = pos;
   if (!cmd || cmd === "help" || opt.help) return print({}, null, USAGE);
   const st = state();
