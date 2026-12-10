@@ -69,7 +69,7 @@ function parse(argv) {
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // One writer at a time: an id is "last id + 1", so read and append must not interleave.
-function withLock(file, fn) {
+export function withLock(file, fn) {
   mkdirSync(dirname(file), { recursive: true });
   const lock = `${file}.lock`;
   const end = Date.now() + LOCK_WAIT_MS;
@@ -90,7 +90,7 @@ function withLock(file, fn) {
           continue;
         }
       } catch {}
-      if (Date.now() > end) throw new Error(`the decisions store is locked (${lock})`);
+      if (Date.now() > end) throw new Error(`the store is locked (${lock})`);
       sleep(15 + Math.floor(Math.random() * 25));
     }
   }
@@ -118,11 +118,11 @@ const get = (records, id) => {
 
 // ---- delivery ----
 
-const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+export const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
 // Where an answer goes: the manager when it owns the decision, else the asker's pane while an
 // agent still runs there, else the manager.
-function route(hx, st, rec) {
+export function route(hx, st, rec) {
   const manager = () => {
     const m = hx.findAgent(st, managerTarget());
     if (!m.agent) throw new Error(`the manager pane (${managerTarget()}) runs no agent`);
