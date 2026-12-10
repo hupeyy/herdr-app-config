@@ -956,7 +956,7 @@ export default class Reader extends View {
   }
 
   // Links open inside herdr: a PR or Jira ticket as a tab of the Tasks board (as the sidebar cards
-  // do, through its "tasks.request"), any other page in a herdr browser tab.
+  // do, through its "tasks.request"), any other page in the system browser.
   // A touched file opens as a file tab (mod file-view) in this chat's space, rooted at its git
   // repo and listing all the repo's changes, or selects the tab that already shows it.
   async openFile(path) {
@@ -990,10 +990,7 @@ export default class Reader extends View {
     if (!open) run("mod.open", { name: "tasks" });
   }
 
-  // A herdr browser tab; the system browser when that fails.
-  async openPage(href, cx) {
-    const r = await exec("node", [`${appHome()}/hx/hx.mjs`, "browser", "open", href, "--show"], { timeout: 20000 }).catch((e) => ({ code: 1, stderr: String(e) }));
-    if (r?.code === 0) return;
+  openPage(href, cx) {
     try { cx?.open_url(href); } catch { /* no way left to open it */ }
   }
 

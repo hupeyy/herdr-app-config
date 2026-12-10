@@ -101,8 +101,8 @@ export default class Decisions extends View {
     this.openInTasks({ kind: linear ? "linear" : "ticket", key: key.toUpperCase().replace(/^RIP-/, "RPT-"), url }, url, cx);
   }
 
-  // A ticket, issue or PR as a tab in the Tasks board, as the Reader opens links; a browser tab
-  // when Tasks is missing or has Linear turned off.
+  // A ticket, issue or PR as a tab in the Tasks board, as the Reader opens links; the system
+  // browser when Tasks is missing or has Linear turned off.
   openInTasks(target, url, cx) {
     cx.spawn(async (cx) => {
       const tasks = await readTextFile(`${appHome()}/mods/tasks/mod.json`).then(() => true, () => false);
@@ -112,9 +112,7 @@ export default class Decisions extends View {
         if (!open) run("mod.open", { name: "tasks" });
         return;
       }
-      if (!url) return;
-      const r = await exec("node", [`${appHome()}/hx/hx.mjs`, "browser", "open", url, "--show"], { timeout: 20000 }).catch(() => null);
-      if (r?.code !== 0) cx.open_url(url);
+      if (url) cx.open_url(url);
     });
   }
 

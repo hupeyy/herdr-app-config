@@ -267,10 +267,3 @@ export async function openInChrome(s) {
   const r = await exec("open", ["-a", "Google Chrome", url(s)]).catch(() => null);
   if (!r || r.code !== 0) await exec("open", [url(s)]);
 }
-
-export async function openInHerdr(s, spaceId) {
-  const args = ["browser", "open", url(s)];
-  if (spaceId) args.push("--space", spaceId);
-  const r = await exec(`${home()}/.local/bin/hx`, args, { timeout: 20000 });
-  if (r.code !== 0) throw new Error(r.stderr.trim() || "hx browser open failed");
-}

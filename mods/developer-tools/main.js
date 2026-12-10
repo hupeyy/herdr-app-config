@@ -2,9 +2,9 @@
 // props.view "compact" is the side panel's Servers item: dots and links only.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, closeOverlay, run, shared, setShared, layout, focused, notify, window, checking } from "herdr";
+import { theme, props, closeOverlay, run, shared, setShared, layout, notify, window, checking } from "herdr";
 import { initProofs, proofsSection, pendingProofs } from "./proofs.js";
-import { APPS, SERVERS, url, probe, worktrees, treeName, start, stop, restart, openInChrome, openInHerdr } from "./servers.js";
+import { APPS, SERVERS, url, probe, worktrees, treeName, start, stop, restart, openInChrome } from "./servers.js";
 
 const ICON = (name) => `mods/workspace-chrome/${name}.svg`;
 const REFRESH = "mods/tasks/icons/refresh-cw.svg";
@@ -183,17 +183,7 @@ export default class DeveloperTools extends View {
         .hover((st) => st.underline()).tooltip(`Open ${url(s)} in Chrome`)
         .role("link").accessibility_label(`Open ${s.id} in Chrome`)
         .on_click((_e, cx) => { cx.stop_propagation(); cx.spawn(async () => openInChrome(s)); })
-        .child(`localhost:${s.port}`))
-      .child(div().id(`herdr-${s.id}`).size(18).flex().items_center().justify_center().rounded(4).cursor_pointer()
-        .text_color(t.dim).hover((st) => st.bg(t.hover).text_color(t.foreground))
-        .tooltip("Open in the herdr browser").role("button").accessibility_label(`Open ${s.id} in the herdr browser`)
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          cx.spawn(async (cx) => {
-            try { await openInHerdr(s, focused()?.space); } catch (e) { this.fail(s, String(e?.message ?? e)); cx.notify(); }
-          });
-        })
-        .child(svg(ICON("monitor")).size(12)));
+        .child(`localhost:${s.port}`));
   }
 
   serverRow(s) {
