@@ -218,39 +218,180 @@ export async function fetchLinear() {
 
 // ---- One issue in full, for the drawer ----
 
+const PERSON = "id name displayName avatarUrl initials avatarBackgroundColor";
+const RELATED = "id identifier title url state { name type color }";
+
 const DETAIL_QUERY = `
 query($id: String!) {
+  viewer { id }
   issue(id: $id) {
     ...issue
     description createdAt estimate dueDate
-    creator { name displayName }
-    comments(first: 100) { nodes { id body createdAt user { name displayName } botActor { name } } }
+    state { color }
+    labels(first: 10) { nodes { name color } }
+    creator { ${PERSON} }
+    assignee { ${PERSON} }
+    subscribers(first: 50) { nodes { ${PERSON} } }
+    comments(first: 100) { nodes { id body createdAt parent { id } user { ${PERSON} } botActor { name } } }
+    attachments(first: 50) { nodes { id title url sourceType createdAt metadata } }
+    relations(first: 50) { nodes { type relatedIssue { ${RELATED} } } }
+    inverseRelations(first: 50) { nodes { type issue { ${RELATED} } } }
+    history(first: 100) { nodes {
+      id createdAt updatedDescription fromTitle toTitle fromPriority toPriority fromEstimate toEstimate
+      fromDueDate toDueDate archived trashed autoClosed autoArchived relationChanges { identifier type }
+      actor { ${PERSON} } botActor { name }
+      fromState { name color } toState { name color } fromAssignee { id name } toAssignee { id name }
+      fromCycle { number name } toCycle { number name } fromProject { name } toProject { name }
+      fromParent { identifier } toParent { identifier } attachment { title url }
+      addedLabels { name color } removedLabels { name color } triageResponsibilityNotifiedUsers { name }
+    } }
   }
 }
 ${ISSUE}`;
 
+const SUBSCRIBE = (on) => `mutation($id: String!) { ${on ? "issueSubscribe" : "issueUnsubscribe"}(id: $id) { success } }`;
+
+// Linear shows full names; displayName is the short handle.
+const person = (u) => (u ? { id: u.id, name: u.name || u.displayName || "", initials: u.initials ?? "", color: u.avatarBackgroundColor ?? null, avatar: u.avatarUrl ?? null } : null);
+const avatarMarkdown = (people) => people.filter((p) => p?.avatar).map((p) => `![](${p.avatar})`).join("\n");
+
+const PRIORITY = ["No priority", "Urgent", "High", "Medium", "Low"];
+const points = (n) => `${n} point${n === 1 ? "" : "s"}`;
+const cycleName = (c) => c.name || `Cycle ${c.number}`;
+const listOf = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
+
+// relationChanges types: first letter a(dded) or r(emoved), then x blocks, b blocked by, r related, d duplicate.
+const RELATION_WORDS = { x: "blocking", b: "blocked by", r: "related to", d: "a duplicate of", s: "similar to" };
+const RELATION_NOUNS = { x: "blocking", b: "blocked by", r: "related", d: "duplicate", s: "similar" };
+const PR_URL = /github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)/;
+const prName = (url) => { const m = PR_URL.exec(url ?? ""); return m ? `pull request ${m[1]} #${m[2]}` : null; };
+const clip = (text, max = 48) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+function relationPhrases(changes, titles) {
+  const name = (id) => (titles.get(id) ? `${id} ${clip(titles.get(id))}` : id);
+  const byIssue = new Map();
+  for (const c of changes ?? []) byIssue.set(c.identifier, [...(byIssue.get(c.identifier) ?? []), c.type]);
+  return [...byIssue].map(([id, types]) => {
+    const added = types.find((x) => x[0] === "a"), removed = types.find((x) => x[0] === "r");
+    if (added && removed) return `changed the relation with ${id} from ${RELATION_NOUNS[removed[1]] ?? "related"} to ${RELATION_NOUNS[added[1]] ?? "related"}`;
+    const kind = RELATION_WORDS[(added ?? removed)[1]] ?? "related to";
+    return `${added ? "marked" : "unmarked"} this issue as ${kind} ${name(id)}`;
+  });
+}
+
+// One history entry as an activity event: { id, at, actor, kind, text, labels }. kind picks the icon.
+function historyEvent(h, titles) {
+  const actor = person(h.actor) ?? { name: h.botActor?.name ?? "Linear", initials: "", color: null, avatar: null, bot: true };
+  const parts = [];
+  let kind = "edit";
+  if (h.toState) { parts.push(h.fromState ? `moved from ${h.fromState.name} to ${h.toState.name}` : `moved to ${h.toState.name}`); kind = "state"; }
+  if (h.toAssignee && h.toAssignee.id === h.actor?.id) parts.push("self-assigned the issue");
+  else if (h.toAssignee) parts.push(`assigned the issue to ${h.toAssignee.name}`);
+  else if (h.fromAssignee) parts.push(`unassigned ${h.fromAssignee.name}`);
+  if (h.toPriority != null && h.toPriority !== h.fromPriority) parts.push(h.toPriority ? `set priority to ${PRIORITY[h.toPriority]}` : "removed the priority");
+  if (h.toEstimate != null && h.fromEstimate != null) parts.push(`${h.toEstimate > h.fromEstimate ? "increased" : "decreased"} estimate from ${points(h.fromEstimate)} to ${points(h.toEstimate)}`);
+  else if (h.toEstimate != null) parts.push(`set estimate to ${points(h.toEstimate)}`);
+  else if (h.fromEstimate != null) parts.push("removed the estimate");
+  if (h.toCycle) { parts.push(h.fromCycle ? `moved the issue from ${cycleName(h.fromCycle)} to ${cycleName(h.toCycle)}` : `added issue to ${cycleName(h.toCycle)}`); kind = kind === "edit" ? "cycle" : kind; }
+  else if (h.fromCycle) parts.push(`removed the issue from ${cycleName(h.fromCycle)}`);
+  if (h.toProject) parts.push(`added the issue to project ${h.toProject.name}`);
+  else if (h.fromProject) parts.push(`removed the issue from project ${h.fromProject.name}`);
+  if (h.toParent) parts.push(`made this a sub-issue of ${h.toParent.identifier}`);
+  else if (h.fromParent) parts.push(`removed the parent ${h.fromParent.identifier}`);
+  if (h.toTitle && h.fromTitle) parts.push(`renamed the issue from "${h.fromTitle}"`);
+  if (h.toDueDate) parts.push(`set the due date to ${h.toDueDate}`);
+  else if (h.fromDueDate) parts.push("removed the due date");
+  if (h.removedLabels?.length) parts.push(`removed label${h.removedLabels.length > 1 ? "s" : ""} ${listOf(h.removedLabels.map((l) => l.name))}`);
+  const relations = relationPhrases(h.relationChanges, titles);
+  if (relations.length) { parts.push(...relations); if (kind === "edit") kind = "relation"; }
+  if (h.attachment) { parts.push(`linked ${prName(h.attachment.url) ?? clip(h.attachment.title || h.attachment.url)}`); if (kind === "edit") kind = "link"; }
+  if (h.triageResponsibilityNotifiedUsers?.length) { parts.push(`notified ${listOf(h.triageResponsibilityNotifiedUsers.map((u) => u.name))}`); kind = "notify"; }
+  if (h.autoClosed) parts.push("closed the issue automatically");
+  else if (h.archived || h.autoArchived) parts.push("archived the issue");
+  if (h.trashed) parts.push("deleted the issue");
+  if (h.updatedDescription && !parts.length) parts.push("updated the description");
+  // Added labels go last: the page draws them as coloured chips after the text.
+  const labels = h.addedLabels ?? [];
+  if (labels.length) parts.push(`added label${labels.length > 1 ? "s" : ""}`);
+  if (!parts.length) return null;
+  return { id: h.id, at: h.createdAt, actor, kind, color: h.toState?.color ?? null, text: listOf(parts), labels };
+}
+
+// Inverse relations read from the other side: their "blocks" is "blocked by" here.
+function relationGroups(n) {
+  const groups = { "Blocked by": [], Blocking: [], Related: [], Duplicate: [], Similar: [] };
+  const issue = (x) => ({ key: x.identifier, summary: x.title, url: x.url, state: x.state?.name ?? "", stateType: x.state?.type ?? "", color: x.state?.color ?? null });
+  for (const r of n.relations?.nodes ?? []) {
+    const name = { blocks: "Blocking", related: "Related", duplicate: "Duplicate", similar: "Similar" }[r.type] ?? "Related";
+    groups[name].push(issue(r.relatedIssue));
+  }
+  for (const r of n.inverseRelations?.nodes ?? []) {
+    const name = { blocks: "Blocked by", related: "Related", duplicate: "Duplicate", similar: "Similar" }[r.type] ?? "Related";
+    groups[name].push(issue(r.issue));
+  }
+  return Object.entries(groups).filter(([, list]) => list.length).map(([name, list]) => ({ name, issues: list }));
+}
+
+function attachmentOf(a) {
+  const m = a.metadata ?? {};
+  const pr = a.sourceType === "github" && PR_URL.test(a.url ?? "");
+  const state = pr ? (m.draft ? "draft" : m.status ?? "open") : null;
+  return { id: a.id, title: a.title || a.url, url: a.url, pr, state, repo: m.repoName ?? "", number: m.number ?? null, created: a.createdAt };
+}
+
 export async function fetchLinearIssue(key) {
-  const n = (await linear(DETAIL_QUERY, { id: key })).issue;
+  const { viewer, issue: n } = await linear(DETAIL_QUERY, { id: key });
   if (!n) throw new Error(`${key} was not found in Linear`);
   const me = snapshotLinear()?.issues?.find((x) => x.key === key)?.mine;
-  const comments = (n.comments?.nodes ?? [])
-    .map((c) => ({ id: c.id, author: c.user?.displayName || c.user?.name || c.botActor?.name || "", created: c.createdAt, body: c.body ?? "" }))
+  const all = (n.comments?.nodes ?? [])
+    .map((c) => ({ id: c.id, parent: c.parent?.id ?? null, person: person(c.user) ?? { name: c.botActor?.name ?? "", initials: "", color: null, avatar: null, bot: true }, created: c.createdAt, body: c.body ?? "" }))
+    .map((c) => ({ ...c, author: c.person.name }))
     .sort((a, b) => (a.created < b.created ? -1 : 1));
+  const comments = all.filter((c) => !c.parent || !all.some((p) => p.id === c.parent))
+    .map((c) => ({ ...c, replies: all.filter((r) => r.parent === c.id) }));
+  const relations = relationGroups(n);
+  const titles = new Map(relations.flatMap((g) => g.issues.map((x) => [x.key, x.summary])));
+  const creator = person(n.creator);
+  const events = [
+    ...(creator ? [{ id: "created", at: n.createdAt, actor: creator, kind: "created", text: "created the issue", labels: [] }] : []),
+    ...(n.history?.nodes ?? []).map((h) => historyEvent(h, titles)).filter(Boolean),
+  ].sort((a, b) => (a.at < b.at ? -1 : 1));
+  const subscribers = (n.subscribers?.nodes ?? []).map(person);
+  const assignee = person(n.assignee);
+  const people = [creator, assignee, ...subscribers, ...all.map((c) => c.person), ...events.map((e) => e.actor)];
   return {
     ...toIssue(n, null),
     mine: Boolean(me),
     description: n.description || "*No description.*",
-    reporter: n.creator?.displayName || n.creator?.name || "",
+    reporter: creator?.name ?? "",
+    creator,
+    assignee: assignee?.name ?? "Unassigned",
+    assigneePerson: assignee,
+    stateColor: n.state?.color ?? null,
+    labelColors: Object.fromEntries((n.labels?.nodes ?? []).map((l) => [l.name, l.color])),
     estimate: n.estimate ?? null,
     due: n.dueDate ?? null,
+    created: n.createdAt,
     comments,
+    commentCount: all.length,
+    events,
+    attachments: (n.attachments?.nodes ?? []).map(attachmentOf).sort((a, b) => (a.created < b.created ? 1 : -1)),
+    relations,
+    subscribers,
+    subscribed: subscribers.some((p) => p.id === viewer?.id),
     // fetch-image.mjs downloads them, sending the key to Linear's own hosts only.
-    images: [n.description, ...comments.map((c) => c.body)].flatMap((text) => trackImages("linear", text ?? "")),
+    images: [n.description, ...all.map((c) => c.body), avatarMarkdown(people)].flatMap((text) => trackImages("linear", text ?? "")),
   };
 }
 
-export async function postLinearComment(issueId, body) {
-  const r = await linear(`mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`, { input: { issueId, body } });
+export async function setLinearSubscribed(issueId, on) {
+  const r = await linear(SUBSCRIBE(on), { id: issueId });
+  if (!r[on ? "issueSubscribe" : "issueUnsubscribe"]?.success) throw new Error(`Linear did not ${on ? "subscribe" : "unsubscribe"} you.`);
+}
+
+// parentId makes it a reply in that comment's thread.
+export async function postLinearComment(issueId, body, parentId = null) {
+  const input = { issueId, body, ...(parentId ? { parentId } : {}) };
+  const r = await linear(`mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`, { input });
   if (!r.commentCreate?.success) throw new Error("Linear did not save the comment.");
 }
 

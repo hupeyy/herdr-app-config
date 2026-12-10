@@ -2,16 +2,16 @@
 // moves), the "Add a Linear API key" form, and the Linear issue drawer.
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, Textarea } from "gpui-base";
+import { v_flex, h_flex, Input, Textarea, Avatar, AvatarImage, AvatarFallback } from "gpui-base";
 import { shared, setShared, spaces, run, home, notify, closeOverlay, props } from "herdr";
 import { snapshot } from "./data.js";
-import { withLinearMoves, fetchLinearIssue, postLinearComment, saveKey, KEY_FILE } from "./linear-data.js";
+import { withLinearMoves, fetchLinearIssue, postLinearComment, setLinearSubscribed, saveKey, KEY_FILE } from "./linear-data.js";
 import { load } from "./detail.js";
 import { ago, branchName } from "./detail-data.js";
 import { startSpec } from "./start.js";
 import { ink, onFill } from "./colors.js";
 import { brand, brandColor, LINEAR } from "./brand.js";
-import { richMarkdown } from "./images.js";
+import { richMarkdown, readyImage } from "./images.js";
 
 const PREFS = "tasks.linear";
 const VIEWS = [["list", "List"], ["board", "Board"], ["project", "Projects"]];
@@ -316,6 +316,154 @@ function startWorkspace(issue) {
 
 const agentPrompt = (x) => `Work on Linear issue ${x.key}: ${x.summary}\n\n${x.url}\n\n${x.description}`;
 
+// A person as Linear draws them: the avatar picture once downloaded, else initials on their colour.
+function avatar(t, p, size = 18) {
+  const path = readyImage("linear", p?.avatar);
+  const fill = p?.color ?? t.raised;
+  const root = Avatar.new().w(size).h(size).flex_none().rounded_full().overflow_hidden().bg(fill);
+  return (path ? root.image(AvatarImage.new(path).size_full()) : root)
+    .fallback(AvatarFallback.new().size_full().flex().items_center().justify_center()
+      .text_size(Math.max(8, Math.round(size * 0.42))).font_semibold().text_color(p?.color ? "#ffffff" : t.muted)
+      .child(p?.initials || initials(p?.name || "?")));
+}
+
+const dot = (t, color, size = 8) => div().w(size).h(size).flex_none().rounded_full().bg(color ?? t.dim);
+
+const labelChip = (t, name, color, small = false) =>
+  h_flex().px(small ? 6 : 8).h(small ? 18 : 22).gap(5).flex_none().items_center().rounded(11).border_1().border_color(t.border)
+    .text_size(small ? 11 : 11.5).text_color(t.muted).child(dot(t, color, small ? 6 : 7)).child(name);
+
+const sideRow = (t, id, icon, label, onClick, tooltip) =>
+  h_flex().id(id).h(28).px(8).gap(8).items_center().rounded(6).text_size(12).text_color(t.foreground)
+    .cursor_pointer().hover((s) => s.bg(t.hover)).when(Boolean(tooltip), (el) => el.tooltip(tooltip))
+    .on_click((_e, cx) => onClick(cx))
+    .child(icon).child(div().min_w(0).truncate().child(label));
+
+const sideSection = (t, title, rows) =>
+  v_flex().gap(1).pt(14).child(div().px(8).pb(4).text_size(11.5).font_medium().text_color(t.dim).child(title)).children(rows);
+
+const PR_TONE = { merged: "done", open: "working", closed: "blocked" };
+const SHOWN_LINKS = 3;
+const FOLD_AT = 6; // a run of more events than this folds, keeping the last two
+const RUN_WORDS = { state: "changed status", relation: "related issues", link: "added links", cycle: "cycles", notify: "notifications", edit: "other changes", created: "created" };
+
+function eventIcon(t, e) {
+  if (e.kind === "state") return div().w(12).h(12).rounded_full().border_2().border_color(e.color ?? t.dim);
+  const glyph = { link: "git-branch", relation: "git-compare", cycle: "clock", notify: "mods/tasks/icons/eye.svg" }[e.kind] ?? (e.actor.bot ? "settings" : null);
+  return glyph ? svg(ICON(glyph)).size(13).text_color(t.dim) : avatar(t, e.actor, 16);
+}
+
+const eventRow = (t, e) =>
+  h_flex().gap(8).px(4).py(3).items_start().text_size(12).text_color(t.muted)
+    .child(div().w(18).h(18).flex_none().flex().items_center().justify_center().child(eventIcon(t, e)))
+    .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).items_center()
+      .child(div().child(`${e.actor.name} ${e.text}`))
+      .children(e.labels.map((l) => labelChip(t, l.name, l.color, true)))
+      .child(div().text_color(t.dim).child(`· ${ago(e.at)}`)));
+
+// Events and comment threads in time order; runs of events between comments, as { run }.
+function timeline(issue) {
+  const items = [...issue.events.map((e) => ({ event: e, at: e.at })), ...issue.comments.map((c) => ({ comment: c, at: c.created }))]
+    .sort((a, b) => (a.at < b.at ? -1 : 1));
+  const out = [];
+  let run = [];
+  for (const item of items) {
+    if (item.event) { run.push(item.event); continue; }
+    if (run.length) out.push({ run });
+    run = [];
+    out.push(item);
+  }
+  if (run.length) out.push({ run });
+  return out;
+}
+
+function eventRun(view, t, key, run) {
+  const id = `${key}:${run[0].id}`;
+  const open = (view.linearOpenRuns ??= new Set()).has(id);
+  if (run.length <= FOLD_AT || open) return run.map((e) => eventRow(t, e));
+  const hidden = run.slice(0, -2);
+  const words = [...new Set(hidden.map((e) => RUN_WORDS[e.kind] ?? "changes"))].join(", ");
+  return [
+    h_flex().id(`lrun-${id}`).gap(8).px(4).py(3).items_center().text_size(12).text_color(t.dim).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { view.linearOpenRuns.add(id); cx.notify(); })
+      .child(div().w(18).flex_none().flex().justify_center().child(svg(ICON("chevron-down")).size(12)))
+      .child(div().child(`Show ${hidden.length} events: ${words}`)),
+    ...run.slice(-2).map((e) => eventRow(t, e)),
+  ];
+}
+
+function commentCard(view, t, issue, c, width) {
+  const replying = view.linearReplyTo?.id === c.id;
+  const one = (x) => v_flex().gap(4)
+    .child(h_flex().gap(8).items_center().text_size(12)
+      .child(avatar(t, x.person, 18))
+      .child(div().font_medium().text_color(t.foreground).child(x.author))
+      .child(div().text_color(t.dim).child(ago(x.created))))
+    .child(div().pl(26).text_size(12.5).text_color(t.foreground).child(richMarkdown(t, `lcm-${x.id}`, x.body, "linear", width - 48)));
+  return v_flex().rounded(8).bg(t.surface).border_1().border_color(replying ? t.accent : t.border)
+    .child(v_flex().p(10).gap(12).child(one(c)).children(c.replies.map(one)))
+    .child(h_flex().id(`lreply-${c.id}`).px(10).h(32).gap(8).items_center().border_t(1).border_color(t.border)
+      .text_size(12).text_color(replying ? t.foreground : t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { view.linearReplyTo = replying ? null : { key: issue.key, id: c.id, author: c.author }; cx.notify(); })
+      .child(svg(ICON("square-pen")).size(12))
+      .child(replying ? "Replying in the box below. Click to cancel." : "Leave a reply…"));
+}
+
+function refetch(view, key) {
+  const entry = view.details.get(`linear:${key}`);
+  if (entry) entry.stale = true;
+}
+
+function subscribeButton(view, t, issue) {
+  const busy = view.linearSubBusy === issue.key;
+  return div().id("lsubscribe").px(8).h(24).flex().items_center().rounded(6).text_size(12).text_color(t.muted)
+    .when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        view.linearSubBusy = issue.key;
+        cx.notify();
+        cx.spawn(async (cx) => {
+          try {
+            await setLinearSubscribed(issue.id, !issue.subscribed);
+            refetch(view, issue.key);
+          } catch (e) {
+            notify({ title: `${issue.key}: subscription not changed`, body: String(e.message ?? e), level: "error" });
+          }
+          view.linearSubBusy = null;
+          cx.notify();
+        });
+      }))
+    .child(busy ? "…" : issue.subscribed ? "Unsubscribe" : "Subscribe");
+}
+
+function activity(view, t, issue, width) {
+  const head = h_flex().pt(10).gap(8).items_center()
+    .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Activity"))
+    .child(div().flex_1())
+    .child(subscribeButton(view, t, issue))
+    .child(h_flex().gap(2).children(issue.subscribers.slice(0, 6).map((p) =>
+      div().id(`lsub-${p.id}`).tooltip(`${p.name} is subscribed`).child(avatar(t, p, 20)))));
+  const rows = timeline(issue).flatMap((item) => (item.run
+    ? eventRun(view, t, issue.key, item.run)
+    : [div().py(6).child(commentCard(view, t, issue, item.comment, width))]));
+  return v_flex().gap(2).child(head).children(rows);
+}
+
+function linksSection(view, t, issue) {
+  if (!issue.attachments.length) return null;
+  const all = (view.linearAllLinks ??= new Set()).has(issue.key);
+  const shown = all ? issue.attachments : issue.attachments.slice(0, SHOWN_LINKS);
+  const rows = shown.map((a) => sideRow(t, `llink-${a.id}`,
+    svg(ICON(a.pr ? "git-branch" : "file-text")).size(13).flex_none().text_color(a.pr ? (a.state === "draft" ? t.dim : ink(t, PR_TONE[a.state] ?? "muted", t.popover)) : t.dim),
+    a.pr ? `${a.repo} #${a.number}` : a.title,
+    (cx) => (a.pr ? view.openDetail({ kind: "pr", url: a.url }, cx) : cx.open_url(a.url)),
+    a.pr ? `${a.title} (${a.state})` : a.url));
+  const more = issue.attachments.length - SHOWN_LINKS;
+  if (more > 0) rows.push(sideRow(t, "llink-more", svg(ICON(all ? "chevron-down" : "chevron-right")).size(12).flex_none().text_color(t.dim),
+    all ? "Show fewer" : `Show ${more} more`, (cx) => { all ? view.linearAllLinks.delete(issue.key) : view.linearAllLinks.add(issue.key); cx.notify(); }));
+  return sideSection(t, "Links", rows);
+}
+
 export function linearDrawer(view, t, cx, key) {
   const entry = load(view, cx, `linear:${key}`, () => fetchLinearIssue(key));
   const snap = snapshot();
@@ -332,7 +480,8 @@ export function linearDrawer(view, t, cx, key) {
   const issue = withLinearMoves([entry.data])[0];
   const columns = snap?.linear?.columns ?? [];
   const picking = view.picking === `ldrawer-${key}`;
-  const textWidth = Math.max(200, (view.size?.width ?? 1400) - 220 - 40);
+  const SIDE = 260;
+  const textWidth = Math.max(200, (view.size?.width ?? 1400) - SIDE - 40);
   const tone = CATEGORY_TONE[issue.category];
 
   const header = v_flex().px(16).pt(12).pb(10).gap(6).flex_none().border_b(1).border_color(t.border)
@@ -344,17 +493,23 @@ export function linearDrawer(view, t, cx, key) {
       .child(button(t, "lstart", "Start workspace", () => startWorkspace(issue), { primary: true, icon: "chevron-right" }))
       .child(closeX))
     .child(div().text_size(18).font_semibold().text_color(t.foreground).child(issue.summary))
-    .child(h_flex().gap(8).items_center().pt(4)
+    .child(h_flex().gap(8).items_center().flex_wrap().pt(4)
       .child(h_flex().id("ldrawer-status").h(28).px(10).gap(6).items_center().rounded(7).cursor_pointer()
         .bg(t[tone] ?? t.muted).text_color(onFill(t, t[tone] ?? t.muted)).hover((s) => s.opacity(0.85))
         .on_click((_e, cx) => { view.picking = picking ? null : `ldrawer-${key}`; cx.notify(); })
         .child(div().font_medium().child(issue.moving ? `${issue.status} …` : issue.status))
         .child(svg(ICON("chevron-down")).size(11)))
-      .when(Boolean(issue.priority), (el) => el.child(div().text_size(12).text_color(issue.urgent ? ink(t, "blocked", t.popover) : t.muted).child(issue.priority)))
-      .child(div().px(10).h(28).flex().items_center().rounded(7).border_1().border_color(t.border).text_size(12.5).child(issue.assignee))
+      .when(Boolean(issue.priority), (el) => el.child(h_flex().gap(5).items_center().text_size(12)
+        .text_color(issue.urgent ? ink(t, "blocked", t.popover) : t.muted)
+        .when(issue.priority === "Urgent", (p) => p.child(div().w(14).h(14).rounded(3).flex().items_center().justify_center()
+          .bg(t.blocked ?? t.muted).text_color(onFill(t, t.blocked ?? t.muted)).text_size(10).font_bold().child("!")))
+        .child(issue.priority)))
+      .child(h_flex().px(8).h(28).gap(6).items_center().rounded(7).border_1().border_color(t.border).text_size(12.5)
+        .when(Boolean(issue.assigneePerson), (el) => el.child(avatar(t, issue.assigneePerson, 18)))
+        .child(issue.assignee))
       .when(Boolean(issue.cycle), (el) => el.child(div().text_size(12).text_color(t.muted).child(issue.cycle)))
-      .when(issue.estimate != null, (el) => el.child(div().text_size(12).text_color(t.muted).child(`Estimate ${issue.estimate}`)))
-      .children(issue.labels.map((l) => div().px(8).h(22).flex().items_center().rounded(11).bg(t.raised).text_size(11).text_color(t.muted).child(l))))
+      .when(issue.estimate != null, (el) => el.child(div().text_size(12).text_color(t.muted).child(`${issue.estimate} Point${issue.estimate === 1 ? "" : "s"}`)))
+      .children(issue.labels.map((l) => labelChip(t, l, issue.labelColors?.[l]))))
     .when(picking, (el) => el.child(h_flex().gap(4).flex_wrap().pt(4)
       .child(div().text_size(11).text_color(t.dim).mr(4).child("Move to"))
       .children(movesFor(columns, issue).map((c) =>
@@ -366,41 +521,53 @@ export function linearDrawer(view, t, cx, key) {
   const body = v_flex().id("ldrawer-body").flex_1().min_w(0).min_h(0).px(16).py(12).gap(14).overflow_y_scrollbar()
     .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
       .child(div().text_color(t.muted).font_medium().child(issue.team))
-      .when(Boolean(issue.reporter), (el) => el.child(div().child(`created by ${issue.reporter}`)))
-      .when(Boolean(issue.project), (el) => el.child(div().truncate().child(`· ${issue.project}`)))
+      .when(Boolean(issue.creator), (el) => el.child(avatar(t, issue.creator, 16)).child(div().child(`created by ${issue.reporter}`)))
       .when(Boolean(issue.parent), (el) => el.child(div().truncate().child(`· sub-issue of ${issue.parent.key} ${issue.parent.summary}`))))
     .child(div().text_size(13).text_color(t.foreground).child(richMarkdown(t, `ldesc-${key}`, issue.description, "linear", textWidth)))
-    .child(div().text_size(12).font_medium().text_color(t.dim).pt(6).child(`Comments ${issue.comments.length}`))
-    .children(issue.comments.map((c) => v_flex().gap(4).p(10).rounded(8).bg(t.surface).border_1().border_color(t.border)
-      .child(h_flex().gap(8).text_size(11.5).child(div().font_medium().text_color(t.foreground).child(c.author)).child(div().text_color(t.dim).child(ago(c.created))))
-      .child(div().text_size(12.5).text_color(t.foreground).child(richMarkdown(t, `lcm-${c.id}`, c.body, "linear", textWidth - 22)))));
+    .child(activity(view, t, issue, textWidth));
 
-  const side = v_flex().w(220).flex_none().h_full().px(8).py(12).gap(2).border_l(1).border_color(t.border)
+  const side = v_flex().id("ldrawer-side").w(SIDE).flex_none().h_full().min_h(0).px(8).py(12).gap(2).border_l(1).border_color(t.border).overflow_y_scrollbar()
     .child(sidebarAction(t, "la-open", "Open in Linear", LINEAR, (cx) => cx.open_url(issue.url), brandColor(t, "linear", t.popover)))
     .child(sidebarAction(t, "la-url", "Copy URL", "file-text", (cx) => copy(cx, issue.url, "URL")))
     .child(sidebarAction(t, "la-key", "Copy key", "file-text", (cx) => copy(cx, key, "key")))
     .child(sidebarAction(t, "la-branch", "Copy branch name", "git-branch", (cx) => copy(cx, issue.branch || branchName(issue, ""), "branch name")))
-    .child(sidebarAction(t, "la-prompt", "Copy prompt", "square-pen", (cx) => copy(cx, agentPrompt(issue), "prompt")));
+    .child(sidebarAction(t, "la-prompt", "Copy prompt", "square-pen", (cx) => copy(cx, agentPrompt(issue), "prompt")))
+    .when(issue.attachments.length > 0, (el) => el.child(linksSection(view, t, issue)))
+    .child(sideSection(t, "Project", [h_flex().h(28).px(8).gap(8).items_center().text_size(12)
+      .text_color(issue.project ? t.foreground : t.dim)
+      .child(svg(ICON("layers")).size(13).flex_none().text_color(t.dim))
+      .child(div().truncate().child(issue.project || "No project"))]))
+    .children(issue.relations.map((g) => sideSection(t, g.name, g.issues.map((x) =>
+      sideRow(t, `lrel-${g.name}-${x.key}`, dot(t, x.color, 10), `${x.key} ${x.summary}`,
+        (cx) => view.openDetail({ kind: "linear", key: x.key, url: x.url }, cx), `${x.state}: ${x.summary}`)))));
 
   const sending = view.commentBusy === key;
-  const composer = h_flex().p(10).gap(8).flex_none().items_end().border_t(1).border_color(t.border)
-    .child(div().flex_1().min_w(0).child(Textarea.new(view.linearComment).w_full().text_size(12.5)))
-    .child(button(t, "lcomment-send", sending ? "Sending…" : "Comment", (cx) => {
-      const text = view.linearComment.value().trim();
-      if (!text) return;
-      view.commentBusy = key;
-      cx.spawn(async (cx) => {
-        try {
-          await postLinearComment(issue.id, text);
-          view.linearComment.set_value("");
-          view.details.get(`linear:${key}`).stale = true;
-        } catch (e) {
-          notify({ title: `Comment not posted on ${key}`, body: String(e.message ?? e), level: "error" });
-        }
-        view.commentBusy = null;
-        cx.notify();
-      });
-    }, { disabled: sending }));
+  const reply = view.linearReplyTo?.key === key ? view.linearReplyTo : null;
+  const composer = v_flex().flex_none().border_t(1).border_color(t.border)
+    .when(Boolean(reply), (el) => el.child(h_flex().px(10).pt(8).gap(6).items_center().text_size(11.5).text_color(t.muted)
+      .child(div().child(`Replying to ${reply.author}`))
+      .child(div().id("lreply-cancel").p(2).rounded(4).cursor_pointer().tooltip("Cancel the reply").hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { view.linearReplyTo = null; cx.notify(); })
+        .child(svg(ICON("x")).size(11)))))
+    .child(h_flex().p(10).gap(8).items_end()
+      .child(div().flex_1().min_w(0).child(Textarea.new(view.linearComment).w_full().text_size(12.5)))
+      .child(button(t, "lcomment-send", sending ? "Sending…" : reply ? "Reply" : "Comment", (cx) => {
+        const text = view.linearComment.value().trim();
+        if (!text) return;
+        view.commentBusy = key;
+        cx.spawn(async (cx) => {
+          try {
+            await postLinearComment(issue.id, text, reply?.id ?? null);
+            view.linearComment.set_value("");
+            view.linearReplyTo = null;
+            refetch(view, key);
+          } catch (e) {
+            notify({ title: `${reply ? "Reply" : "Comment"} not posted on ${key}`, body: String(e.message ?? e), level: "error" });
+          }
+          view.commentBusy = null;
+          cx.notify();
+        });
+      }, { disabled: sending })));
 
   return shell.child(header).child(h_flex().flex_1().min_h(0).child(body).child(side)).child(composer);
 }

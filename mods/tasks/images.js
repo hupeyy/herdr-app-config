@@ -97,6 +97,12 @@ export function downloadImages(keys, onEach) {
   }));
 }
 
+// The local path of a downloaded image, or null while it is loading or failed (avatars use it).
+export function readyImage(kind, url) {
+  const entry = url ? cache.get(keyOf(kind, url)) : null;
+  return entry?.state === "ready" && !entry.video ? entry.path : null;
+}
+
 const labelOf = (img) => img.alt || img.url.split("/").pop().split("?")[0];
 
 const mediaKind = (e) => (e.video ? "video" : e.path.endsWith(".gif") ? "gif" : "image");
