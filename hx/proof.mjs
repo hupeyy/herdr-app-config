@@ -4,13 +4,14 @@
 // The files are copied under the app's data folder (the page draws only files there); nothing is
 // uploaded anywhere.
 
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fold, isPending, nextId, ordered, undelivered } from "../mods/developer-tools/proof-store.js";
-import { oneLine, route, withLock } from "./decide.mjs";
+import { oneLine } from "./decide.mjs";
+import { answerCommand, askerOf, deliveryText as sentText, need, parse, print, reviewStore } from "./review-queue.mjs";
 
 const APP_HOME = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let storeOverride = null, filesOverride = null;
@@ -37,40 +38,9 @@ export const PROOF_USAGE = `Proofs for Alex (screenshots, GIFs, videos; reviewed
   hx proof withdraw <P-n> --reason "<why>"
   The store is ~/.claude/proofs/proofs.jsonl (append-only); --store <file> or HX_PROOFS uses another.`;
 
-function parse(argv) {
-  const pos = [], opt = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (!a.startsWith("--")) { pos.push(a); continue; }
-    const key = a.slice(2);
-    if (key === "json" || key === "pending") { opt[key] = true; continue; }
-    const value = argv[++i];
-    if (value === undefined) throw new Error(`--${key} needs a value`);
-    if (key === "file") (opt.file ??= []).push(value);
-    else opt[key] = value;
-  }
-  return { pos, opt };
-}
-
-const read = () => fold(existsSync(storePath()) ? readFileSync(storePath(), "utf8") : "");
-
-function append(make) {
-  const file = storePath();
-  return withLock(file, () => {
-    const event = { ...make(fold(existsSync(file) ? readFileSync(file, "utf8") : "")), at: new Date().toISOString() };
-    appendFileSync(file, `${JSON.stringify(event)}\n`);
-    return event;
-  });
-}
-
-const get = (records, id) => {
-  const want = String(id ?? "").toUpperCase().replace(/^P?-?(\d+)$/, "P-$1");
-  const r = records.find((x) => x.id === want);
-  if (!r) throw new Error(`no proof ${id} (hx proof list)`);
-  return r;
-};
-
-const need = (v, what) => { if (v === undefined || oneLine(v) === "") throw new Error(`missing ${what} (hx help)`); return v; };
+const store = reviewStore({ path: storePath, fold, prefix: "P", noun: "proof", list: "hx proof list" });
+const read = store.read, append = store.append, get = store.get;
+const deliveryText = (d) => sentText(d, "hx proof deliver <id>");
 
 // ---- files ----
 
@@ -128,27 +98,7 @@ function message(r) {
   return `${head} -> rejected by ${r.answered_by}${note}. Do not post it. Fix what the note says, then add a new proof with hx proof add ... --replaces ${r.id}.`;
 }
 
-function deliver(hx, r) {
-  let to = null, fallback = null, error = null, name = null;
-  try {
-    const st = hx.state();
-    ({ to, fallback } = route(hx, st, { owner: "asker", asker: r.asker }));
-    name = hx.displayName(st, to);
-    const { HC_TERMINAL_ID, ...env } = process.env;
-    const note = fallback ? ` (for ${r.asker?.name ?? "the asker"}: ${fallback})` : "";
-    hx.run("hc", ["send", to, `${message(r)}${note}`], undefined, env);
-  } catch (e) {
-    error = oneLine(e.stderr?.toString() || e.message).slice(0, 300);
-  }
-  return append(() => ({ ev: "delivery", id: r.id, of: r.status, to, name, ok: !error, error, fallback }));
-}
-
-const deliveryText = (d) => (d.ok ? `sent to ${d.name ?? d.to}${d.fallback ? ` (${d.fallback})` : ""}`
-  : `NOT delivered${d.to ? ` to ${d.name ?? d.to}` : ""}: ${d.error}. Retry: hx proof deliver <id>`);
-
 // ---- output ----
-
-const print = (opt, data, text) => process.stdout.write(`${opt.json ? JSON.stringify(data, null, 2) : text}\n`);
 
 const stateText = (r) => (r.status === "pending" ? "pending" : `${r.status}${r.verdict_note ? `: ${oneLine(r.verdict_note)}` : ""}${undelivered(r) ? " [NOT delivered]" : ""}`);
 
@@ -172,16 +122,8 @@ function showText(r) {
   ].join("\n");
 }
 
-function askerOf(hx, opt) {
-  const own = process.env.HC_TERMINAL_ID;
-  if (!opt.asker && !own) return { name: "unknown", terminal: null, space: null };
-  const st = hx.state();
-  const address = opt.asker ? hx.findAgent(st, opt.asker).address : own;
-  return { name: hx.displayName(st, address), terminal: address, space: hx.where(st, address).space?.name ?? null };
-}
-
 export function proof(argv, hx) {
-  const { pos, opt } = parse(argv);
+  const { pos, opt } = parse(argv, ["file"]);
   const [sub, ...rest] = pos;
   storeOverride = opt.store ?? null;
   filesOverride = opt["files-dir"] ?? null;
@@ -214,35 +156,7 @@ export function proof(argv, hx) {
     return print(opt, r, showText(r));
   }
 
-  if (sub === "approve" || sub === "reject") {
-    const note = rest.slice(1).join(" ").trim();
-    if (sub === "reject") need(note, "a note that says what to fix");
-    const e = append((records) => {
-      const r = get(records, need(rest[0], "an id"));
-      if (!isPending(r)) throw new hx.Refused(`${r.id} is already ${r.status}`);
-      return { ev: sub, id: r.id, note, by: opt.by ?? "Alex" };
-    });
-    const status = sub === "approve" ? "approved" : "rejected";
-    const d = deliver(hx, get(read(), e.id));
-    return print(opt, { id: e.id, status, delivery: d }, `${status} ${e.id}; ${deliveryText(d)}`);
-  }
-
-  if (sub === "deliver") {
-    const r = get(read(), need(rest[0], "an id"));
-    if (r.status !== "approved" && r.status !== "rejected") throw new hx.Refused(`${r.id} is ${r.status}: nothing to deliver`);
-    const d = deliver(hx, r);
-    return print(opt, { id: r.id, delivery: d }, `${r.id}: ${deliveryText(d)}`);
-  }
-
-  if (sub === "withdraw") {
-    const reason = oneLine(need(opt.reason, "--reason"));
-    const e = append((records) => {
-      const r = get(records, need(rest[0], "an id"));
-      if (!isPending(r)) throw new hx.Refused(`${r.id} is already ${r.status}`);
-      return { ev: "withdraw", id: r.id, reason };
-    });
-    return print(opt, { id: e.id }, `withdrew ${e.id}`);
-  }
+  if (answerCommand(hx, store, sub, rest, opt, { isPending, message, retry: "hx proof deliver <id>" })) return;
 
   throw new Error(`unknown: hx proof ${sub} (hx help)`);
 }
