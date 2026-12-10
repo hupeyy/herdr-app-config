@@ -30,7 +30,6 @@ const SPRITES = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprite
 const iconUrl = (id) => (id <= ICON_LAST ? `${SPRITES}/pokemon/versions/generation-vii/icons/${id}.png` : `${SPRITES}/pokemon/${id}.png`);
 const POKEMON_COUNT = NAMES.length;
 const POKEMON_READY = "ready-3"; // 2 added the Poké Ball, 3 every Pokémon: older downloads are completed once
-const SPACE_ART = "space.art"; // see publishArt
 const CARD_ART = 96; // the hover card's sprite box (pokemonButton)
 // A card's status from its rows: anything working keeps the dev workspace in progress.
 const STATUS_RANK = { blocked: 0, working: 1, done: 2, idle: 3 };
@@ -842,26 +841,6 @@ export default class DevWorkspaces extends View {
           : [div().px(6).py(4).text_size(12).text_color(t.dim).child("No tabs yet. Add one with +.")]));
   }
 
-  // Each card's art for other mods (space-summary), as shared "space.art" { spaceId: { pokemon, ball } }:
-  // pokemon { path, w, h } (the GIF, else the still icon), ball the sheet's path and its 24 px cell
-  // count (still is cell 0), or null until drawn. Written only on change: setShared re-renders every mod.
-  publishArt() {
-    if (!this.pokemonReady) return;
-    const art = {};
-    for (const s of spaces()) {
-      const n = this.pokemon?.[s.id];
-      const sprite = this.sprites.get(this.keyOf(s.id));
-      const d = this.balls?.[s.id] ?? "classic";
-      const name = n && `${this.shiny?.[s.id] ? "Shiny " : ""}${nameOf(n)}`;
-      art[s.id] = {
-        pokemon: !n ? null : sprite?.path && !shared("ui.calm") ? { path: sprite.path, w: sprite.w, h: sprite.h, name }
-          : { ...iconBox(n, 20), path: `${POKEMON_DIR}/${n}.png`, name },
-        ball: this.ballsReady.has(d) ? { sheet: ballName(d, "sheet"), cells: SHEET_CELLS } : null,
-      };
-    }
-    if (JSON.stringify(art) !== JSON.stringify(shared(SPACE_ART) ?? {})) setShared(SPACE_ART, art);
-  }
-
   // Builds the animated sprite of each Pokémon on a card (pokemon-sprites.js), once, one at a time.
   // Map values: the sprite's meta, { none, at } (no sprite anywhere), { retryAt } (network failure), "pending".
   loadSprites(cx) {
@@ -1200,7 +1179,6 @@ export default class DevWorkspaces extends View {
     this.loadCries(_cx);
     this.balls = ballsFor(spaces().map((s) => s.id));
     this.loadBalls(_cx);
-    this.publishArt();
     this.anyWorking = spaces().some((s) => (this.spaceStatus.get(s.id) ?? s.status) === "working");
     const waiting = new Set(spaces().filter((s) => s.status === "blocked").map((s) => s.id));
     for (const id of waiting) if (!this.openedAt.has(id)) this.openedAt.set(id, this.ballTick);

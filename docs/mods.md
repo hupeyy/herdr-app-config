@@ -17,7 +17,7 @@ Layout: `main-tasks`. Theme: `ember`.
 | `tabs-tasks` | The tab bar, with the Files, Jira, GitHub and Learn buttons on the right. The side panel is remembered per dev workspace. |
 | `reader` | The middle pane. It stands in for a Claude pane's terminal (see below). |
 | `tasks` | The GitHub rail on the right: my PRs, then review requests, grouped by repo, with check and review state. |
-| `status-usage` | The status bar: Claude plan usage at the left, Tasks and Developer tools icon buttons (each toggles that page), and the resources chip (memory and terminal count). It also runs the auto-summary that `space-summary` reads. |
+| `status-usage` | The status bar: Claude plan usage at the left, Tasks and Developer tools icon buttons (each toggles that page), and the resources chip (memory and terminal count). |
 | `chrome-dev` | The sidebar footer. Settings opens a menu with this config's own switches, then Herdr's Settings window. |
 
 ### Reader
@@ -80,15 +80,6 @@ grade and the model answer. The top shows a level and a skill radar built from t
 `tasks` again, as a full board (`ctrl-shift-j`): Jira and GitHub tabs, List / Board / Epics views,
 search, and filters by scope (sprint, backlog), assignee and status. **Start workspace** on a ticket
 or PR makes a dev workspace named after it, with a Claude agent and a first prompt.
-
-### Workspace summary
-
-![Workspace summary: every dev workspace with agents, its state and what it is doing](screenshots/workspace-summary.png)
-
-`space-summary` has no button since the status bar's Summary chip was removed. It lists every dev workspace that
-has agents, in progress first, with what each agent is doing. Haiku writes the summaries (one
-`claude -p` call for the agents that changed, a fraction of a cent). Rows come from the live window, so a
-closed workspace drops out at once.
 
 ### New workspace
 
