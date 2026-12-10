@@ -1,4 +1,5 @@
-// Downloads one image for the detail views and prints {file, w, h} as JSON.
+// Downloads one image or video for the detail views and prints {file, w, h} as JSON. A video also
+// gets a poster (its first frame as JPEG): {file, w, h, video: true, poster}.
 // Usage: node fetch-image.mjs <jira|github|linear> <cache-key> <url> <out-dir>
 // The token is read here, not passed on the command line, and is sent only to its own service's
 // host: a PR body can link an image on any server, and that server must not see the token.
@@ -10,6 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const MAX_BYTES = 20 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
 const [kind, key, url, outDir] = process.argv.slice(2);
 if (!kind || !key || !url || !outDir) { console.error("usage: fetch-image.mjs <jira|github|linear> <key> <url> <out-dir>"); process.exit(2); }
 
@@ -78,6 +80,20 @@ function request() {
   return githubRequest(url);
 }
 
+// MP4 and QuickTime carry "ftyp" at byte 4; WebM starts with the EBML magic.
+function videoType(b) {
+  if (b.length > 12 && b.toString("ascii", 4, 8) === "ftyp") return b.toString("ascii", 8, 10) === "qt" ? "mov" : "mp4";
+  if (b.length > 4 && b.readUInt32BE(0) === 0x1a45dfa3) return "webm";
+  return null;
+}
+
+const ffmpegBin = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].find(existsSync) ?? "ffmpeg";
+function poster(video, out) {
+  execFileSync(ffmpegBin, ["-v", "error", "-y", "-i", video, "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", out], { stdio: ["ignore", "ignore", "pipe"], timeout: 60000 });
+  const b = readFileSync(out);
+  return sizeOf(b);
+}
+
 // Pixel size from the file header: PNG, GIF, JPEG and WebP. SVG has none (null).
 function sizeOf(b) {
   if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { ext: "png", w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
@@ -109,10 +125,20 @@ if (done && existsSync(join(outDir, `${name}.json`))) {
 }
 
 const req = request();
-const response = await fetch(req.url, { headers: req.headers, redirect: "follow", signal: AbortSignal.timeout(30000) });
+const response = await fetch(req.url, { headers: req.headers, redirect: "follow", signal: AbortSignal.timeout(150000) });
 if (!response.ok) { console.error(`HTTP ${response.status}`); process.exit(1); }
 const bytes = Buffer.from(await response.arrayBuffer());
-if (bytes.length > MAX_BYTES) { console.error(`too large: ${bytes.length} bytes`); process.exit(1); }
+const video = videoType(bytes);
+if (bytes.length > (video ? MAX_VIDEO_BYTES : MAX_BYTES)) { console.error(`too large: ${bytes.length} bytes`); process.exit(1); }
+if (video) {
+  const file = `${name}.${video}`;
+  writeFileSync(join(outDir, file), bytes);
+  const size = poster(join(outDir, file), join(outDir, `${name}.poster.jpg`));
+  const info = JSON.stringify({ file, w: size?.w ?? null, h: size?.h ?? null, video: true, poster: `${name}.poster.jpg` });
+  writeFileSync(join(outDir, `${name}.json`), info);
+  process.stdout.write(info);
+  process.exit(0);
+}
 const size = sizeOf(bytes);
 if (!size) { console.error(`not an image (${response.headers.get("content-type") ?? "no type"})`); process.exit(1); }
 
