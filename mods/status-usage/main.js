@@ -141,21 +141,13 @@ export default class StatusUsage extends View {
       .child(`${size} · >_ ${m?.ptys ?? "…"}`);
   }
 
-  // Opens mod "space-summary". The count is live: agents blocked on a prompt, plus agents whose
-  // last summary says they wait on Alex (refreshed per agent when it finishes, or by Summarize).
-  summary(t) {
-    const items = shared("space.summary")?.items ?? {};
-    // space-summary's NEEDS_YOU states that come from a summary ("approve" is the live blocked status),
-    // plus "you", the older name for "turn".
-    const mine = ["turn", "stuck", "you"];
-    const needs = terminals().filter((x) => x.state === "live" && (x.status === "blocked"
-      || (mine.includes(items[x.address]?.verdict) && items[x.address]?.session === x.labels?.["claude.session"]))).length;
-    return h_flex().id("summary-chip").h(20).px(7).gap(6).items_center().rounded(5).border_1().border_color(t.border)
-      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Workspace summary")
-      .on_click(() => openOverlay({ mod: "space-summary", kind: "dialog", width: 0.86, height: 0.8 }))
-      .child(svg("mods/workspace-chrome/layers.svg").size(12))
-      .child("Summary")
-      .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`· ${needs} need${needs === 1 ? "s" : ""} you`)));
+  // mod.open toggles, so a click on an open Tasks board closes it instead of opening a second one.
+  pageButton(t, mod, label, icon) {
+    return div().id(`open-${mod}`).size(20).flex().items_center().justify_center().rounded(5).border_1().border_color(t.border)
+      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(label)
+      .role("button").accessibility_label(label)
+      .on_click(() => run("mod.open", { name: mod }))
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(12));
   }
 
   tick(cx) {
@@ -243,7 +235,9 @@ export default class StatusUsage extends View {
       .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} agents`)
         .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`· ${needs} needs you`))))
       .child(div().flex_1())
-      .child(this.summary(t))
+      .child(h_flex().gap(4)
+        .child(this.pageButton(t, "tasks", "Tasks", "circle-check"))
+        .child(this.pageButton(t, "developer-tools", "Developer tools", "settings")))
       .child(this.resources(t))
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint()));
   }

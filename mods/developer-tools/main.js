@@ -1,5 +1,4 @@
 // Developer tools (ctrl-shift-d): local dev servers, the side panel's switches, and QA proofs, ticket drafts and PR reviews for review.
-// props.view "compact" is the side panel's Servers item: dots and links only.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, closeOverlay, run, shared, setShared, layout, notify, window, checking } from "herdr";
@@ -13,10 +12,6 @@ const REFRESH = "mods/tasks/icons/refresh-cw.svg";
 // A web server compiles for a while; an API also builds first.
 const START_LIMIT = { web: 120000, API: 180000 };
 const HIDDEN = "sidepanel.hidden";
-const SHOW_SERVERS = "sidepanel.servers";
-// The side panel's latency bars: 24 samples at 5 s = the last 2 minutes. Slower than SLOW_MS is amber.
-const BARS = 24;
-const SLOW_MS = 1000;
 const PANEL_ITEMS = [["files", "Files"], ["linear", "Linear"], ["jira", "Jira"], ["github", "GitHub"], ["learn", "Learn"], ["decisions", "Decisions"]];
 
 function find(node, id) {
@@ -27,12 +22,9 @@ function find(node, id) {
 }
 
 const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const age = (sec) => (sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.floor(sec / 60)}m`
-  : sec < 86400 ? `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m` : `${Math.floor(sec / 86400)}d ${Math.floor((sec % 86400) / 3600)}h`);
 
 export default class DeveloperTools extends View {
   init(p, cx) {
-    this.compact = props()?.view === "compact";
     this.section = localStorage.getItem("section") ?? "servers";
     this.status = {};
     this.selected = new Set();
@@ -42,17 +34,14 @@ export default class DeveloperTools extends View {
     this.starting = {};    // id -> deadline
     this.errors = {};      // id -> text
     this.busy = {};        // id -> true while an action runs
-    this.history = {};     // id -> last BARS samples: ms, "silent" (listening, no answer), or null (down)
     this.last = 0;
-    if (!this.compact) { initProofs(this, cx); initTickets(this, cx); initReviews(this, cx); }
+    initProofs(this, cx); initTickets(this, cx); initReviews(this, cx);
     if (checking()) return;
     this.refresh(cx);
-    if (!this.compact) this.loadTrees(cx);
+    this.loadTrees(cx);
     // Poll every 5 s while the window shows, every 30 s while it is hidden.
     cx.timer.every(5000, (cx) => {
       if (window()?.visible === false && Date.now() - this.last < 30000) return;
-      // The side panel item only polls while it is the panel's shown item.
-      if (this.compact && (find(layout(), "panel")?.hidden || find(layout(), "panel-body")?.active !== "servers")) return;
       this.refresh(cx);
     });
   }
@@ -64,12 +53,6 @@ export default class DeveloperTools extends View {
       try {
         this.status = await probe();
         this.last = Date.now();
-        for (const s of SERVERS) {
-          const st = this.status[s.id];
-          const h = (this.history[s.id] ??= []);
-          h.push(!st?.up ? null : st.ms ?? "silent");
-          if (h.length > BARS) h.shift();
-        }
         for (const [id, until] of Object.entries(this.starting)) {
           const s = SERVERS.find((x) => x.id === id);
           if (this.status[id]?.up) delete this.starting[id];
@@ -94,7 +77,7 @@ export default class DeveloperTools extends View {
 
   fail(s, text) {
     this.errors[s.id] = text;
-    if (!this.compact) notify({ title: `${s.id}: ${text}`, level: "error" });
+    notify({ title: `${s.id}: ${text}`, level: "error" });
   }
 
   checkoutOf(s) {
@@ -178,10 +161,10 @@ export default class DeveloperTools extends View {
       .when(on, (el) => el.child(svg(ICON("check")).size(10).text_color(t.accent_foreground)));
   }
 
-  linkChip(s, compact) {
+  linkChip(s) {
     const t = theme();
     return h_flex().gap(4).items_center().flex_none()
-      .child(div().id(`link-${s.id}`).text_size(compact ? 11.5 : 12).text_color(t.accent).cursor_pointer()
+      .child(div().id(`link-${s.id}`).text_size(12).text_color(t.accent).cursor_pointer()
         .hover((st) => st.underline()).tooltip(`Open ${url(s)} in Chrome`)
         .role("link").accessibility_label(`Open ${s.id} in Chrome`)
         .on_click((_e, cx) => { cx.stop_propagation(); cx.spawn(async () => openInChrome(s)); })
@@ -206,7 +189,7 @@ export default class DeveloperTools extends View {
       .child(div().size(8).flex_none().rounded(4).bg(color))
       .child(div().w(96).flex_none().text_size(12.5).text_color(t.foreground).child(s.name))
       .child(div().w(64).flex_none().text_size(11.5).text_color(color).child(word))
-      .child(div().w(150).flex_none().child(this.linkChip(s, false)))
+      .child(div().w(150).flex_none().child(this.linkChip(s)))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(detail))
       .when(!s.statusOnly && !st.up && this.trees[s.repo]?.length > 1, (el) => el.child(
         this.button(`pick-${s.id}`, `${treeName(path, s.repo)} ▾`, (cx) => { this.picker = this.picker === s.id ? null : s.id; cx.notify(); },
@@ -306,11 +289,6 @@ export default class DeveloperTools extends View {
     }, id in integrations && !integrations[id] ? "integration off in Tasks" : null));
     rows.push(this.toggleRow("usage", "Usage (bottom bar)", Boolean(status) && !status.hidden,
       () => run(status?.hidden ? "layout.show" : "layout.hide", { id: "status" }), status ? null : "not in this layout"));
-    const servers = Boolean(shared(SHOW_SERVERS));
-    rows.push(this.toggleRow("servers", "Servers (latency and uptime)", servers, () => {
-      setShared(SHOW_SERVERS, !servers);
-      if (servers) this.leavePanel("servers");
-    }));
     return v_flex().id("side-list").flex_1().min_h(0).px(18).py(14).gap(8).overflow_y_scrollbar()
       .child(div().text_size(11.5).text_color(t.dim).pb(4).child("Choose what the right panel's buttons show. Changes apply at once and are kept."))
       .children(rows);
@@ -318,40 +296,7 @@ export default class DeveloperTools extends View {
 
   // --- Views ------------------------------------------------------------------------------
 
-  compactView() {
-    const t = theme();
-    return v_flex().size_full().bg(t.surface).p(10).gap(2)
-      .child(h_flex().h(28).px(4).items_center()
-        .child(div().flex_1().text_size(12).text_color(t.muted).child("Servers"))
-        .child(this.button("open-tools", "Developer tools", () => run("mod.open", { name: "developer-tools" }))))
-      .child(v_flex().id("compact-list").flex_1().min_h(0).overflow_y_scrollbar().children(SERVERS.map((s) => {
-        const [word, color] = this.state(s);
-        const app = APPS.find((a) => a.id === s.app);
-        const name = div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${app.name.replace(/ \(.*\)$/, "")} ${s.name}`);
-        const dot = div().size(8).flex_none().rounded(4).bg(color).tooltip(word);
-        const st = this.status[s.id];
-        const small = (w, text, color) => div().w(w).flex_none().flex().justify_end().text_size(11).text_color(color).child(text);
-        return v_flex().id(`c-${s.id}`).px(4).py(4).gap(2)
-          .child(h_flex().gap(8).items_center().child(dot).child(name)
-            .child(small(48, st?.up && st.ms !== null ? `${st.ms} ms` : "—", st?.ms > SLOW_MS ? t.blocked : t.muted))
-            .child(small(44, st?.up && st.uptime !== null ? age(st.uptime) : "—", t.dim)))
-          .child(h_flex().pl(16).gap(8).items_center().child(this.linkChip(s, true)).child(div().flex_1()).child(this.sparkline(s)));
-      })));
-  }
-
-  // Response time over the last BARS probes: one bar each, scaled to the slowest (100 ms floor).
-  sparkline(s) {
-    const t = theme();
-    const h = this.history[s.id] ?? [];
-    const peak = Math.max(100, ...h.filter(Number.isFinite));
-    const bars = Array.from({ length: BARS }, (_, i) => h[i - (BARS - h.length)]);
-    const color = (v) => (v === undefined ? t.raised : v === null ? t.ansi1 : v === "silent" || v > SLOW_MS ? t.blocked : t.accent);
-    return h_flex().w(BARS * 3).h(18).gap(1).items_end().flex_none().tooltip("Response time, last 2 minutes")
-      .children(bars.map((v) => div().w(2).flex_none().rounded(1).h(Number.isFinite(v) ? 3 + (15 * v) / peak : 2).bg(color(v))));
-  }
-
   render(cx) {
-    if (this.compact) return this.compactView();
     const t = theme();
     const tab = (id, label) => {
       const on = this.section === id;

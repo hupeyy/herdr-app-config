@@ -17,7 +17,7 @@ Layout: `main-tasks`. Theme: `ember`.
 | `tabs-tasks` | The tab bar, with the Files, Jira, GitHub and Learn buttons on the right. The side panel is remembered per dev workspace. |
 | `reader` | The middle pane. It stands in for a Claude pane's terminal (see below). |
 | `tasks` | The GitHub rail on the right: my PRs, then review requests, grouped by repo, with check and review state. |
-| `status-usage` | The status bar: Claude plan usage at the left, the Summary chip, and the resources chip (memory and terminal count). |
+| `status-usage` | The status bar: Claude plan usage at the left, Tasks and Developer tools icon buttons (each toggles that page), and the resources chip (memory and terminal count). It also runs the auto-summary that `space-summary` reads. |
 | `chrome-dev` | The sidebar footer. Settings opens a menu with this config's own switches, then Herdr's Settings window. |
 
 ### Reader
@@ -85,7 +85,7 @@ or PR makes a dev workspace named after it, with a Claude agent and a first prom
 
 ![Workspace summary: every dev workspace with agents, its state and what it is doing](screenshots/workspace-summary.png)
 
-`space-summary` opens from the Summary chip in the status bar. It lists every dev workspace that
+`space-summary` has no button since the status bar's Summary chip was removed. It lists every dev workspace that
 has agents, in progress first, with what each agent is doing. Haiku writes the summaries (one
 `claude -p` call for the agents that changed, a fraction of a cent). Rows come from the live window, so a
 closed workspace drops out at once.
@@ -123,7 +123,7 @@ cards.
 |---|---|
 | `menu-spaces` | Right-click menu for the cards: edit, lock, close. |
 | `agents-space` | Agents list limited to the active dev workspace, so next/previous agent keys stay inside it. |
-| `developer-tools` | Developer tools (ctrl-shift-d): dev servers, side panel switches, and three review queues. Proofs (`hx proof add`), Tickets (`hx ticket add`) and Reviews (`hx review add`) each hold items an agent posts for Alex; Approve or Reject (note required) sends the answer back to that agent. Reviews shows one row per PR (or FE+BE pair) as PR / Risk / Result / Outcome / Status, the drafted comments with file:line, "Open all pending" and "Approve all no body". |
+| `developer-tools` | Developer tools (ctrl-shift-d): dev servers, side panel switches, and three review queues. It opens from its status bar icon. Proofs (`hx proof add`), Tickets (`hx ticket add`) and Reviews (`hx review add`) each hold items an agent posts for Alex; Approve or Reject (note required) sends the answer back to that agent. Reviews shows one row per PR (or FE+BE pair) as PR / Risk / Result / Outcome / Status, the drafted comments with file:line, "Open all pending" and "Approve all no body". |
 | `media` | The media viewer. A click on an image or video in a Jira, PR or Linear body, or on a proof file, opens it as a dialog: as large as the window allows, arrow keys step through the page's other media, Esc closes. Herdr has no video element, so Play runs `play.py` (mpv, `brew install mpv`, drawing with kitty graphics) in a background terminal and peeks it over the tab: space pauses, arrows seek, m mutes, Esc or q ends it. |
 | `hibernate` | Invisible. Every 5 minutes it puts idle Claude panes to sleep (`claude/hibernate.mjs`) to save memory, and wakes one in place when it is selected. The switch is in the Settings menu. |
 | `browser` | A browser tab. Herdr has no web view, so `hx/browser.mjs` runs one shared headless Chrome and the tab draws its screencast frames, sending clicks, scrolling and keys back. Agents drive the same page with `hx browser ...`. |
