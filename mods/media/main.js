@@ -3,33 +3,31 @@
 //   openOverlay({ mod: "media", kind: "dialog", width: 0.94, height: 0.94, frame: "none",
 //     props: { index, items: [{ kind: "image" | "gif" | "video", path, name, w, h, url, poster }] } })
 // path is relative to the app home (what image() takes). url, when set, is where the media lives
-// online. herdr draws no video, so a video is cut into frames (frames.mjs) and drawn one by one,
-// without sound; "Open in QuickTime" plays it with sound.
+// online. herdr draws no video, so a video shows its poster here and plays in mpv, a borderless
+// window on top of herdr (with sound, seeking and mpv's own controls). Esc or q closes it.
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, appHome, props, closeOverlay, theme, window } from "herdr";
+import { exec, appHome, props, closeOverlay, theme } from "herdr";
 
-const FRAMES_DIR = "data/media-frames";
-const HELPER = `${appHome()}/mods/media/frames.mjs`;
+const MPV = ["/opt/homebrew/bin/mpv", "/usr/local/bin/mpv"];
+const TITLE = "herdr-media";
 const BAR = 44;
 
-// One extraction per video for the module's life, shared by every copy of the viewer.
-const extractions = new Map();
-function extract(path) {
-  if (!extractions.has(path)) {
-    extractions.set(path, exec("node", [HELPER, `${appHome()}/${path}`, `${appHome()}/${FRAMES_DIR}`], { timeout: 150000 })
-      .then((r) => {
-        if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}`);
-        return JSON.parse(r.stdout);
-      })
-      .catch((e) => { extractions.delete(path); throw e; }));
-  }
-  return extractions.get(path);
-}
+// One player at a time: a new Play replaces the open one. The shell starts mpv and returns at
+// once, so the viewer stays responsive while the video plays.
+const LAUNCH = `pkill -f -- '--title=${TITLE}'
+for p in ${MPV.join(" ")}; do [ -x "$p" ] && { nohup "$p" "$@" </dev/null >/dev/null 2>&1 & exit 0; }; done
+exit 127`;
 
-const frameAt = (info, n) => `${FRAMES_DIR}/${info.dir}/${String(n + 1).padStart(5, "0")}.jpg`;
-const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+async function play(path) {
+  const r = await exec("/bin/sh", ["-c", LAUNCH, "sh",
+    `--title=${TITLE}`, "--no-border", "--ontop", "--on-all-workspaces", "--autofit=90%x90%", "--geometry=50%:50%",
+    "--force-window=immediate", "--focus-on=open", "--keep-open=no", "--no-terminal", "--osc=yes",
+    `--input-conf=${appHome()}/mods/media/mpv-input.conf`, `${appHome()}/${path}`]);
+  if (r.code === 127) throw new Error("mpv is not installed (brew install mpv)");
+  if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}`);
+}
 
 export default class Media extends View {
   init(p, cx) {
@@ -37,12 +35,9 @@ export default class Media extends View {
     this.handle.focus();
     this.index = Math.max(0, Math.min(p?.index ?? 0, (p?.items?.length ?? 1) - 1));
     this.area = null;
-    this.video = null; // { path, state: loading|ready|error, info, frame, playing, error }
-    this.ticker = null;
-    this.load(cx);
+    this.error = "";
+    if (this.current()?.kind === "video") this.play(cx);
   }
-
-  async close() { this.ticker?.cancel(); }
 
   items() { return props()?.items ?? []; }
   current() { return this.items()[this.index] ?? null; }
@@ -51,52 +46,18 @@ export default class Media extends View {
     const n = this.items().length;
     if (n < 2) return;
     this.index = (this.index + delta + n) % n;
-    this.load(cx);
+    this.error = "";
     cx.notify();
-  }
-
-  load(cx) {
-    this.stop();
-    const item = this.current();
-    if (item?.kind !== "video" || !item.path) { this.video = null; return; }
-    const video = { path: item.path, state: "loading", frame: 0, playing: false };
-    this.video = video;
-    cx.spawn(async (cx) => {
-      try {
-        video.info = await extract(item.path);
-        video.state = "ready";
-      } catch (e) {
-        Object.assign(video, { state: "error", error: String(e.message ?? e).slice(0, 200) });
-      }
-      if (this.video === video && video.state === "ready") this.play(cx);
-      cx.notify();
-    });
   }
 
   play(cx) {
-    const v = this.video;
-    if (v?.state !== "ready" || v.playing) return;
-    if (v.frame >= v.info.count - 1) v.frame = 0;
-    v.playing = true;
-    // A redraw per frame is the price of video here, so it ticks only while playing and visible.
-    this.ticker = cx.timer.every(Math.round(1000 / v.info.fps), (cx) => {
-      if (this.video !== v || !v.playing) return;
-      if (window()?.visible === false) { this.stop(); cx.notify(); return; }
-      if (v.frame >= v.info.count - 1) { this.stop(); cx.notify(); return; }
-      v.frame++;
+    const item = this.current();
+    if (item?.kind !== "video" || !item.path) return;
+    this.error = "";
+    cx.spawn(async (cx) => {
+      try { await play(item.path); } catch (e) { this.error = String(e.message ?? e).slice(0, 200); }
       cx.notify();
     });
-  }
-
-  stop() {
-    this.ticker?.cancel();
-    this.ticker = null;
-    if (this.video) this.video.playing = false;
-  }
-
-  toggle(cx) {
-    if (this.video?.playing) this.stop(); else this.play(cx);
-    cx.notify();
   }
 
   // The largest size with the media's shape that fits the area.
@@ -117,6 +78,7 @@ export default class Media extends View {
       .text_size(12).cursor_pointer().hover((s) => s.opacity(0.88)).role("button").accessibility_label(opts.label ?? label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => onClick(cx)).child(label);
+    const video = item?.kind === "video";
 
     const header = h_flex().h(BAR).px(12).gap(8).items_center().flex_none().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(item?.name ?? "Nothing to show"))
@@ -124,8 +86,9 @@ export default class Media extends View {
         .child(div().flex_none().text_size(12).text_color(t.dim).child(`${this.index + 1} / ${items.length}`))
         .child(button("prev", "‹", () => this.step(-1, cx), { label: "Previous" }))
         .child(button("next", "›", () => this.step(1, cx), { label: "Next" })))
+      .when(video && Boolean(item.path), (el) => el.child(button("play", "Play", (cx) => this.play(cx), { primary: true, label: "Play (Space)" })))
       .when(Boolean(item?.url), (el) => el.child(button("browser", "Open in browser", (cx) => cx.open_url(item.url))))
-      .when(Boolean(item?.path), (el) => el.child(button("app", item.kind === "video" ? "Open in QuickTime" : "Open in Preview",
+      .when(Boolean(item?.path), (el) => el.child(button("app", video ? "Open in QuickTime" : "Open in Preview",
         () => exec("open", [`${appHome()}/${item.path}`]).catch(() => null))))
       .child(button("close", "Close", close, { label: "Close viewer (Esc)" }));
 
@@ -135,50 +98,30 @@ export default class Media extends View {
         if (e.key === "escape") close();
         else if (e.key === "left") this.step(-1, cx);
         else if (e.key === "right") this.step(1, cx);
-        else if (e.key === "space" && this.video) this.toggle(cx);
+        else if ((e.key === "space" || e.key === "enter") && video) this.play(cx);
         else return;
         cx.stop_propagation();
       })
       .child(header)
       .child(div().id("media-area").flex_1().min_h(0).p(12).flex().items_center().justify_center()
         .on_size_change((size, cx) => { this.area = { width: size.width - 24, height: size.height - 24 }; cx.notify(); })
-        .child(this.stage(t, item)))
-      .when(Boolean(this.video), (el) => el.child(this.controls(t, button, cx)));
+        .child(this.stage(t, item, cx)))
+      .when(Boolean(this.error), (el) => el.child(div().px(12).py(8).flex_none().border_t(1).border_color(t.border)
+        .text_size(12).text_color(t.blocked).child(this.error)));
   }
 
-  stage(t, item) {
-    const note = (text, color = t.dim) => div().text_size(12.5).text_color(color).child(text);
+  stage(t, item, cx) {
+    const note = (text) => div().text_size(12.5).text_color(t.dim).child(text);
     if (!item) return note("Nothing to show.");
-    if (item.kind !== "video") {
-      if (!item.path) return note("This image is not downloaded yet.");
-      const { w, h } = this.fit(item.w, item.h);
-      return image(item.path).w(w).h(h);
-    }
-    const v = this.video;
-    if (v?.state === "ready") {
-      const { w, h } = this.fit(v.info.w, v.info.h);
-      return image(frameAt(v.info, v.frame)).w(w).h(h);
-    }
-    if (item.poster) {
-      const { w, h } = this.fit(item.w, item.h);
-      return v_flex().items_center().gap(8)
-        .child(image(item.poster).w(w).h(Math.max(1, h - 28)))
-        .child(note(v?.state === "error" ? `Could not play here: ${v.error}` : "Preparing the video…", v?.state === "error" ? t.blocked : t.dim));
-    }
-    return v?.state === "error" ? note(`Could not play here: ${v.error}`, t.blocked) : note("Preparing the video…");
-  }
-
-  controls(t, button, cx) {
-    const v = this.video;
-    const info = v.info;
-    const ready = v.state === "ready";
-    const shown = ready ? (v.frame + 1) / info.fps : 0;
-    const total = ready ? info.count / info.fps : 0;
-    return h_flex().h(BAR).px(12).gap(10).items_center().flex_none().border_t(1).border_color(t.border)
-      .child(button("play", v.playing ? "Pause" : "Play", (cx) => this.toggle(cx), { primary: true, label: v.playing ? "Pause (Space)" : "Play (Space)" }))
-      .child(div().flex_1().h(4).rounded(2).bg(t.border).overflow_hidden()
-        .child(div().h_full().bg(t.accent).w(`${ready ? Math.round((shown / total) * 1000) / 10 : 0}%`)))
-      .child(div().flex_none().text_size(11.5).text_color(t.dim)
-        .child(ready ? `${fmt(shown)} / ${fmt(total)}${info.truncated ? " (first 1:30)" : ""} · no sound` : "…"));
+    const picture = item.kind === "video" ? item.poster : item.path;
+    if (!picture) return note(item.kind === "video" ? "No poster for this video: press Play." : "This image is not downloaded yet.");
+    const { w, h } = this.fit(item.w, item.h);
+    if (item.kind !== "video") return image(picture).w(w).h(h);
+    return div().id("poster").relative().w(w).h(h).cursor_pointer().tooltip("Play in mpv")
+      .on_click((_e, cx) => this.play(cx))
+      .child(image(picture).w(w).h(h))
+      .child(div().absolute().inset_0().flex().items_center().justify_center()
+        .child(div().w(72).h(72).rounded(36).bg(t.solid).text_color(t.solid_foreground).flex().items_center().justify_center()
+          .text_size(30).child("▶")));
   }
 }
