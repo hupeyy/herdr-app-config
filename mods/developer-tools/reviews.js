@@ -10,10 +10,11 @@ const STORE = () => `${home()}/.claude/reviews/reviews.jsonl`;
 const HX = () => `${appHome()}/hx/hx.mjs`;
 const TASKS_LEASE_MS = 40000;
 
-// Opens each PR as a tab in the Tasks panel after closing its unpinned tabs; opens the panel when it is shut.
-function openInTasks(prs) {
+// Opens each PR as a tab in herdr's Tasks panel, never the browser; `clear` first closes its unpinned
+// tabs. Opens the panel when it is shut.
+function openInTasks(prs, { clear = false } = {}) {
   const open = Date.now() - (shared("tasks.board")?.at ?? 0) < TASKS_LEASE_MS;
-  setShared("tasks.request", { target: { clear: true, targets: prs.map((p) => ({ kind: "pr", url: p.url })) }, at: Date.now() });
+  setShared("tasks.request", { target: { clear, targets: prs.map((p) => ({ kind: "pr", url: p.url })) }, at: Date.now() });
   if (!open) run("mod.open", { name: "tasks" });
 }
 
@@ -149,13 +150,12 @@ function detail(view, t, r, cx) {
         .child(view.button(`reject-${r.id}`, "Send back to agent", (cx) => answer(view, r, "reject", cx), { label: `Send ${r.id} back to the agent` })))
     : h_flex().gap(8).items_center().p(10).border_t(1).border_color(t.border)
       .child(div().flex_1().text_size(12).text_color(t.muted).child(answered(r)))
-      .when(Boolean(r.posted_url), (el) => el.child(view.button(`posted-${r.id}`, "Open review", (cx) => cx.open_url(r.posted_url))))
       .when(undelivered(r), (el) => el.child(view.button(`deliver-${r.id}`, "Send again", (cx) => answer(view, r, "deliver", cx), { tooltip: r.delivery?.error ?? "" })));
   return v_flex().flex_1().min_w(0).h_full()
     .child(v_flex().id("review-detail").flex_1().min_h(0).overflow_y_scrollbar().p(14).gap(10)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(14).text_color(t.foreground).child(`${r.id}  ${prsLabel(r)}`))
-        .children(r.prs.map((p) => view.button(`open-${r.id}-${p.repo}-${p.number}`, `Open #${p.number}`, (cx) => cx.open_url(p.url), { label: `Open ${p.repo} pull request ${p.number}` })))
+        .children(r.prs.map((p) => view.button(`open-${r.id}-${p.repo}-${p.number}`, `Open #${p.number}`, () => openInTasks([p]), { label: `Open ${p.repo} pull request ${p.number} in herdr` })))
         .child(statusChip(t, r)))
       .child(div().text_size(11.5).text_color(t.dim).child(meta))
       .child(div().text_size(12.5).text_color(t.foreground).child(r.result))
@@ -194,7 +194,7 @@ export function reviewsSection(view, cx) {
   return v_flex().flex_1().min_h(0)
     .child(h_flex().h(40).px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().text_size(12).text_color(t.muted).child(pending.length ? `${pending.length} waiting for you` : "Nothing waiting"))
-      .when(pending.length > 0, (el) => el.child(view.button("open-all", "Open all pending", () => openInTasks(pending.flatMap((r) => r.prs)),
+      .when(pending.length > 0, (el) => el.child(view.button("open-all", "Open all pending", () => openInTasks(pending.flatMap((r) => r.prs), { clear: true }),
         { tooltip: "Closes the Tasks panel's unpinned tabs and opens each waiting PR there" })))
       .when(bare.length > 0, (el) => el.child(view.button("approve-bare", all ? "Sending…" : `Post all bare approvals (${bare.length})`, (cx) => approveAllBare(view, bare, cx),
         { tooltip: "Posts an approval, with no body and no comments, for each waiting review the agent drafted that way" }))))
