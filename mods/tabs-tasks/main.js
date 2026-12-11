@@ -16,12 +16,13 @@ function openDecisions(text) {
   return open.size;
 }
 
-// Claude started from a shell reports itself (OSC 7501) only while it works, so its pane shows
-// the shell. The herdr-resume hook labels the terminal claude.session from start to exit.
+// Claude started from a shell reports itself (OSC 7501) only while it works. Idle, its pane shows
+// the shell or its version ("2.1.337", the claude symlink target). The herdr-resume hook labels
+// the terminal claude.session from start to exit.
 const CLAUDE = { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: false, tile: null, color: null, shell: false, agent: true };
 function withClaude(list) {
   const marked = new Set(terminals().filter((x) => x.labels?.["claude.session"]).map((x) => x.address));
-  return list.map((p) => (p.program?.shell && marked.has(p.terminal) ? { ...p, program: CLAUDE } : p));
+  return list.map((p) => (!p.program?.agent && marked.has(p.terminal) ? { ...p, program: CLAUDE } : p));
 }
 
 const JIRA_BLUE = "#2684FF";

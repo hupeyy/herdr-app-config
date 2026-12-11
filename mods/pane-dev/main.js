@@ -12,11 +12,12 @@ import { h_flex } from "gpui-base";
 import { panes, terminals, props, run, theme, home, shared } from "herdr";
 import { fileIcon, isLight } from "./file-icons/icons.js";
 
-// Claude started from a shell reports itself (OSC 7501) only while it works, so its pane shows
-// the shell. The herdr-resume hook labels the terminal claude.session from start to exit.
+// Claude started from a shell reports itself (OSC 7501) only while it works. Idle, its pane shows
+// the shell or its version ("2.1.337", the claude symlink target). The herdr-resume hook labels
+// the terminal claude.session from start to exit.
 const CLAUDE = { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: false, tile: null, color: null, shell: false, agent: true };
 function withClaude(p) {
-  if (!p?.program?.shell || !p.terminal) return p;
+  if (!p?.program || p.program.agent || !p.terminal) return p;
   const term = terminals().find((x) => x.address === p.terminal);
   return term?.labels?.["claude.session"] ? { ...p, program: CLAUDE } : p;
 }
