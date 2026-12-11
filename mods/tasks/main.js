@@ -920,9 +920,12 @@ export default class Tasks extends View {
       .children(list.map((kind, i) => {
         const a = PR_ACTIONS[kind];
         const confirming = this.confirming === kind;
-        const danger = confirming && kind === "close";
+        const short = kind === "merge" ? approvalSummary(approvalSlots(pr, oneIsEnough(pr.url))) : null;
+        const unapproved = short && short.verdict !== "ready";
+        const danger = confirming && (kind === "close" || unapproved);
         const tone = danger ? ink(t, "blocked", t.popover) : null;
-        const label = this.busy === kind ? `${a.busy}…` : confirming ? `Confirm: ${a.label.toLowerCase()} #${pr.number}`
+        const confirmText = unapproved ? `Confirm: merge with ${short.word === "changes" ? "changes requested" : `${short.word} approvals`}` : `Confirm: ${a.label.toLowerCase()} #${pr.number}`;
+        const label = this.busy === kind ? `${a.busy}…` : confirming ? confirmText
           : a.undo && oneIsEnough(pr.url) ? a.undo : a.label;
         return h_flex().id(`pm-${kind}`).h(31).px(8).gap(9).rounded(7).items_center()
           .text_color(tone ?? t.foreground)

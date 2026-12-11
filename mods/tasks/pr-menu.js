@@ -14,7 +14,7 @@ export const PR_ACTIONS = {
 export const prActions = (pr) => (pr.draft ? ["ready", "oneOk", "close"] : ["merge", "oneOk", "draft", "close"]);
 
 export const ownMenu = (me, pr) => (pr.author && pr.author === me
-  ? { url: pr.url, number: pr.number, repo: pr.repo, title: pr.title, draft: pr.draft } : null);
+  ? { url: pr.url, number: pr.number, repo: pr.repo, title: pr.title, draft: pr.draft, author: pr.author, reviewers: pr.reviewers, askedAgain: pr.askedAgain } : null);
 
 const WIDTH = 260;
 
