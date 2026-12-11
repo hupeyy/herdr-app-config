@@ -21,7 +21,9 @@ const CARDS = "reader.cards"; // { session: [{ name, t, data }] } cards the Read
 // Claude Code writes nothing to the transcript for these: each opens a dialog in the terminal.
 const DIALOGS = new Set(["/usage", "/cost", "/status", "/mcp", "/help"]);
 const FOLLOW = "reader.follow"; // { terminal: false } chats with Follow turned off (kept across a reload)
-const OPENED = "reader.opened"; // { terminal: ms } so a Reader you closed stays closed
+// A terminal label, so a Reader you closed stays closed. Not shared state keyed by address: hc
+// reuses addresses after a restart, and a new terminal then looked like one you had closed.
+const OPENED = "reader.opened";
 const SHOWN = 40; // items drawn before "Show earlier"; each word is an element, so keep this small
 const LONG = 2400; // reply characters drawn before "Show more"
 // Words drawn in full color per frame. Every word is an element and herdr stops a render that
@@ -695,7 +697,7 @@ export default class Reader extends View {
   // open. Turned back on, every Claude pane gets one again.
   closeAll() {
     for (const p of panes()) if (p.mod === "reader" && !p.terminal) run("pane.close", { pane: p.pane });
-    if (Object.keys(shared(OPENED) ?? {}).length) setShared(OPENED, {});
+    for (const x of terminals()) if (x.labels?.[OPENED]) exec("hc", ["label", x.address, `${OPENED}=`]).catch(() => null);
   }
 
   autoOpen() {
@@ -704,12 +706,12 @@ export default class Reader extends View {
     const all = panes();
     const here = all.filter((p) => p.tab === f.tab);
     if (here.some((p) => p.mod === "reader")) return;
-    const sessions = new Set(terminals().filter((x) => x.labels?.["claude.session"]).map((x) => x.address));
+    const terms = terminals();
+    const sessions = new Set(terms.filter((x) => x.labels?.["claude.session"]).map((x) => x.address));
     const claude = here.find((p) => isClaude(p, sessions));
     if (!claude) return;
-    const opened = shared(OPENED) ?? {};
-    if (opened[claude.terminal]) return;
-    setShared(OPENED, { ...opened, [claude.terminal]: Date.now() });
+    if (terms.find((x) => x.address === claude.terminal)?.labels?.[OPENED]) return;
+    exec("hc", ["label", claude.terminal, `${OPENED}=1`]).catch(() => null);
     run("pane.split", { pane: claude.pane, direction: "right", mod: "reader", props: { terminal: claude.terminal } });
   }
 
