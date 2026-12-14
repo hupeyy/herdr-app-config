@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { exec, home, appHome, theme, watchFolder, readTextFile, checking } from "herdr";
-import { fold, isPending, ordered, undelivered, ticketMeta } from "./ticket-store.js";
+import { fold, isFollowUp, isPending, ordered, triggerText, undelivered, ticketMeta } from "./ticket-store.js";
 
 const STORE = () => `${home()}/.claude/tickets/drafts.jsonl`;
 
@@ -13,6 +13,7 @@ const SAMPLE = [
   { ev: "add", id: "T-2", title: "Sample filed draft", body: "Body", tracker: "jira", asker: { name: "Eevee" }, at: "2026-12-10T10:05:00Z" },
   { ev: "approve", id: "T-2", note: "", at: "2026-12-10T10:06:00Z" },
   { ev: "filed", id: "T-2", key: "RIPPLE-1", at: "2026-12-10T10:07:00Z" },
+  { ev: "add", id: "T-3", title: "Sample follow-up: check the nightly run", body: "Body", tracker: "none", trigger: "after the deploy", when_merged: ["RP_25#1"], when_date: "2026-12-20", asker: { name: "Eevee" }, at: "2026-12-10T10:08:00Z" },
 ].map((e) => JSON.stringify(e)).join("\n");
 
 // Ticket draft state lives on the Developer tools view; this attaches it and starts watching the store.
@@ -34,7 +35,13 @@ export function initTickets(view, cx) {
   });
 }
 
-export const pendingTickets = (view) => (view.tickets ?? []).filter(isPending).length;
+// A follow-up waits on its trigger, so it does not count as waiting on Alex; status-report says when it is due.
+const awaitsAlex = (r) => isPending(r) && !isFollowUp(r);
+
+export const pendingTickets = (view) => (view.tickets ?? []).filter(awaitsAlex).length;
+
+// Drafts first, then follow-ups, then answered ones.
+const listOrder = (records) => { const all = ordered(records); return [...all.filter(awaitsAlex), ...all.filter((r) => !awaitsAlex(r))]; };
 
 function answer(view, r, verb, cx) {
   const note = view.ticketNote.value().trim();
@@ -49,7 +56,7 @@ function answer(view, r, verb, cx) {
     else if (verb !== "deliver" && verb !== "undo") {
       view.ticketNote.set_value("");
       // Move on to the next draft that waits, so a batch reviews in one pass.
-      view.ticketOpen = ordered(view.tickets).find((x) => isPending(x) && x.id !== r.id)?.id ?? r.id;
+      view.ticketOpen = listOrder(view.tickets).find((x) => awaitsAlex(x) && x.id !== r.id)?.id ?? r.id;
     }
     view.ticketBusy = null;
     cx.notify();
@@ -57,7 +64,7 @@ function answer(view, r, verb, cx) {
 }
 
 function statusChip(t, r) {
-  const [word, color] = r.status === "pending" ? ["Waiting", t.working] : r.status === "approved" ? ["Approved", t.done]
+  const [word, color] = r.status === "pending" ? (isFollowUp(r) ? ["Follow-up", t.muted] : ["Waiting", t.working]) : r.status === "approved" ? ["Approved", t.done]
     : r.status === "filed" ? [r.key, t.done] : r.status === "rejected" ? ["Rejected", t.blocked] : ["Withdrawn", t.dim];
   return div().flex_none().px(6).h(18).flex().items_center().rounded(4).border_1().border_color(color)
     .text_size(10.5).text_color(color).child(undelivered(r) ? `${word}, not delivered` : word);
@@ -72,7 +79,7 @@ function answered(r) {
 
 function detail(view, t, r, cx) {
   if (!r) return div().flex_1().h_full().flex().items_center().justify_center().text_size(12.5).text_color(t.dim).child("No ticket drafts yet. Agents post them with hx ticket add.");
-  const meta = [ticketMeta(r), r.batch && `batch ${r.batch}`, r.asker?.name && `from ${r.asker.name}`, r.replaces && `replaces ${r.replaces}`, r.created_at?.slice(0, 16).replace("T", " ")].filter(Boolean).join("  ·  ");
+  const meta = [ticketMeta(r), isFollowUp(r) && `due ${triggerText(r)}`, r.batch && `batch ${r.batch}`, r.asker?.name && `from ${r.asker.name}`, r.replaces && `replaces ${r.replaces}`, r.created_at?.slice(0, 16).replace("T", " ")].filter(Boolean).join("  ·  ");
   const busy = view.ticketBusy === r.id;
   const bar = isPending(r)
     ? h_flex().gap(6).items_center().p(10).border_t(1).border_color(t.border)
@@ -99,8 +106,8 @@ function detail(view, t, r, cx) {
 
 export function ticketsSection(view, cx) {
   const t = theme();
-  const list = ordered(view.tickets);
-  const open = list.find((r) => r.id === view.ticketOpen) ?? list.find(isPending) ?? list[0];
+  const list = listOrder(view.tickets);
+  const open = list.find((r) => r.id === view.ticketOpen) ?? list.find(awaitsAlex) ?? list[0];
   return h_flex().flex_1().min_h(0).items_start()
     .child(v_flex().id("ticket-list").w(280).flex_none().h_full().overflow_y_scrollbar().border_r(1).border_color(t.border).p(6).gap(2)
       .children(list.map((r) => {

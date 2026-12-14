@@ -4,14 +4,14 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { fromPanel, oneLine, PANEL_ONLY, route, withLock } from "./decide.mjs";
 
-// --json, --pending and --panel take no value; flags named in `many` collect into a list.
+// --json, --pending, --panel and --all take no value; flags named in `many` collect into a list.
 export function parse(argv, many = []) {
   const pos = [], opt = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) { pos.push(a); continue; }
     const key = a.slice(2);
-    if (key === "json" || key === "pending" || key === "panel") { opt[key] = true; continue; }
+    if (key === "json" || key === "pending" || key === "panel" || key === "all") { opt[key] = true; continue; }
     const value = argv[++i];
     if (value === undefined) throw new Error(`--${key} needs a value`);
     if (many.includes(key)) (opt[key] ??= []).push(value);
