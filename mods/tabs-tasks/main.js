@@ -16,6 +16,24 @@ function openDecisions(text) {
   return open.size;
 }
 
+// Items waiting in a review queue (hx review, hx proof): the pending rule of
+// mods/developer-tools/review-store.js, repeated for the same reason.
+function waitingReviews(text) {
+  const status = new Map();
+  for (const line of String(text ?? "").split("\n")) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    const was = status.get(e.id);
+    if (e.ev === "add") status.set(e.id, "pending");
+    else if ((e.ev === "approve" || e.ev === "reject") && was === "pending") status.set(e.id, "answered");
+    else if (e.ev === "withdraw" && was === "pending") status.set(e.id, "withdrawn");
+    else if (e.ev === "undo" && was === "answered") status.set(e.id, "pending");
+  }
+  return [...status.values()].filter((s) => s === "pending").length;
+}
+const REVIEW_QUEUES = [["reviews", "reviews/reviews.jsonl"], ["proofs", "proofs/proofs.jsonl"]];
+const REVIEW_NAMES = { reviews: ["PR review", "PR reviews"], proofs: ["proof", "proofs"] };
+
 // Claude started from a shell reports itself (OSC 7501) only while it works. Idle, its pane shows
 // the shell or its version ("2.1.337", the claude symlink target). The herdr-resume hook labels
 // the terminal claude.session from start to exit.
@@ -65,10 +83,22 @@ export default class Tabs extends View {
         if ((await watchFolder(dir).catch(() => null)) === null) return;
       }
     });
+    // PR reviews and proofs waiting on Alex, by kind, for the Review button; the review pane also sets this when shown.
+    if (!checking()) for (const [key, file] of REVIEW_QUEUES) cx.spawn(async (cx) => {
+      const path = `${home()}/.claude/${file}`, dir = path.replace(/\/[^/]*$/, "");
+      for (;;) {
+        const text = await readTextFile(path).catch(() => null);
+        setShared("review.open", { ...(shared("review.open") ?? {}), [key]: waitingReviews(text) });
+        if ((await watchFolder(dir).catch(() => null)) === null) return;
+      }
+    });
   }
 
   render() {
     const t = theme();
+    const byKind = shared("review.open") ?? {};
+    const sum = Object.values(byKind).reduce((a, n) => a + (Number(n) || 0), 0);
+    const split = Object.entries(REVIEW_NAMES).map(([k, [one, many]]) => `${byKind[k] ?? 0} ${(byKind[k] ?? 0) === 1 ? one : many}`).join(", ");
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
     const stop = (_e, cx) => cx.stop_propagation();
@@ -130,6 +160,9 @@ export default class Tabs extends View {
           .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(shared("learn.open"))))))
       .child(panelButton("decisions", "Decisions", "mods/decisions/decisions.svg")
         .when((shared("decisions.open") ?? 0) > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded(8)
-          .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(shared("decisions.open"))))));
+          .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(shared("decisions.open"))))))
+      .child(panelButton("review", "Review", "mods/review/review.svg").tooltip(`Waiting on you: ${split}`)
+        .when(sum > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded(8)
+          .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(sum)))));
   }
 }

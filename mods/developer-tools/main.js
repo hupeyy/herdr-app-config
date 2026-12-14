@@ -12,7 +12,7 @@ const REFRESH = "mods/tasks/icons/refresh-cw.svg";
 // A web server compiles for a while; an API also builds first.
 const START_LIMIT = { web: 120000, API: 180000 };
 const HIDDEN = "sidepanel.hidden";
-const PANEL_ITEMS = [["files", "Files"], ["linear", "Linear"], ["jira", "Jira"], ["github", "GitHub"], ["learn", "Learn"], ["decisions", "Decisions"]];
+const PANEL_ITEMS = [["files", "Files"], ["linear", "Linear"], ["jira", "Jira"], ["github", "GitHub"], ["learn", "Learn"], ["decisions", "Decisions"], ["review", "Review"]];
 
 function find(node, id) {
   if (!node) return null;
@@ -26,6 +26,9 @@ const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minu
 export default class DeveloperTools extends View {
   init(p, cx) {
     this.section = localStorage.getItem("section") ?? "servers";
+    // The Review panel opens this page at one queue.
+    const asked = shared("devtools.open-section");
+    if (asked) { this.section = asked; localStorage.setItem("section", asked); setShared("devtools.open-section", null); }
     this.status = {};
     this.selected = new Set();
     this.choice = JSON.parse(localStorage.getItem("checkout") ?? "{}");  // repo -> checkout path
