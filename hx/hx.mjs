@@ -47,6 +47,7 @@ Tabs
 
 Talk to agents
   hx send <target> <text> [--force]    type it into the agent and press Enter
+                                       --raw: no <hc from> tag (for /clear, /flow resume)
   hx ask <target> <text> [--timeout <s>] [--force]
                                        send, wait for the turn to end, print the reply
   hx read <target> [--lines <n>]       its screen (plus n lines of history)
@@ -62,7 +63,6 @@ Past Claude threads (the threads CLI: a local full-text index of ~/.claude/proje
                                        folder (or a tab in --space) running claude --resume
   hx threads update | stats            refresh the index / its size and last update
 
-New spaces and tabs open in the background (your view stays) unless --show.
 ${DECIDE_USAGE}
 
 ${PROOF_USAGE}
@@ -71,6 +71,7 @@ ${TICKET_USAGE}
 
 ${REVIEW_USAGE}
 
+New spaces and tabs open in the background (your view stays) unless --show.
 --agent defaults to "claude" when --task is given. Exit codes: 0 ok, 1 error, 2 refused.`;
 
 class Refused extends Error {}
@@ -84,7 +85,7 @@ function parseArgs(argv) {
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (["json", "force", "show", "help", "full", "double", "enter", "clear", "diff", "errors", "failed"].includes(key)) opt[key] = true;
+      if (["json", "force", "show", "help", "full", "double", "enter", "clear", "diff", "errors", "failed", "raw"].includes(key)) opt[key] = true;
       else if (next === undefined) throw new Error(`--${key} needs a value`);
       else { opt[key] = next; i++; }
     } else pos.push(a);
@@ -463,7 +464,8 @@ async function main(argv) {
     // without HC_TERMINAL_ID, so hc types it as is.
     const sender = me(st);
     const fromAgent = sender && st.hc.get(sender.address) && isAgent(st.hc.get(sender.address));
-    const body = fromAgent
+    // --raw: no tag, so a slash command like /clear reaches Claude Code as a command.
+    const body = fromAgent && !opt.raw
       ? `<hc from="${displayName(st, sender.address)}" reach='${reachOf(st, sender.address)}'>${text}</hc>`
       : text;
     const { HC_TERMINAL_ID, ...env } = process.env;
