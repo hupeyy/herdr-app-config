@@ -15,8 +15,13 @@ export const JOBS = [
     id: "pr-review",
     label: "Review a PR",
     skill: "pr-review",
-    target: { label: "PR", placeholder: "RP_25#1459 or a PR link", required: true },
-    flags: [],
+    target: { label: "PR (empty: sweep by --repo, --all or --requested)", placeholder: "RP_25#1459 or a PR link", required: false },
+    flags: [
+      { id: "repo", kind: "pick", options: ["rp25", "m3", "portal"], help: "Repos to sweep when no PR is given" },
+      { id: "all", kind: "toggle", help: "Every repo's open PRs except mine, plus bot and outside PRs" },
+      { id: "requested", kind: "toggle", help: "PRs awaiting my review, plus bot and outside PRs" },
+      { id: "no-handoff", kind: "toggle", help: "Skip the hand-off after posting" },
+    ],
     defaults: { model: "opus", mode: "auto" },
   },
   {
@@ -58,6 +63,7 @@ export function problem(job, form) {
   const flags = form.flags ?? {};
   if (job.target.required && !target) return `${job.target.label} is needed`;
   if ((job.id === "pr-review" || job.id === "pr-resolve") && target && !PR.test(target)) return "PR: use RP_25#1459 or a PR link";
+  if (job.id === "pr-review" && !target && !flags.all && !flags.requested && !(flags.repo ?? []).length) return "Give a PR, or pick --repo, --all or --requested";
   if (job.id === "pr-resolve" && !target && !flags.all && !(flags.repo ?? []).length) return "Give a PR, or pick --repo or --all";
   if (job.id === "herdr-config") {
     if (flags.new && flags.mod) return "Pick --new or --mod, not both";
@@ -85,9 +91,11 @@ const prShort = (target) => {
   return link ? `${link[1]}#${link[2]}` : target.replace(/^[\w.-]+\//, "");
 };
 
+const sweepName = (flags) => (flags.all ? "all" : flags.requested ? "requested" : flags.repo.join(","));
+
 function spaceName(job, target, flags) {
-  if (job.id === "pr-review") return `review ${prShort(target)}`;
-  if (job.id === "pr-resolve") return `resolve ${target ? prShort(target) : flags.all ? "all" : flags.repo.join(",")}`;
+  if (job.id === "pr-review") return `review ${target ? prShort(target) : sweepName(flags)}`;
+  if (job.id === "pr-resolve") return `resolve ${target ? prShort(target) : sweepName(flags)}`;
   return `mod ${flags.new?.trim() || flags.mod?.trim() || "config"}`;
 }
 

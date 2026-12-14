@@ -5,7 +5,11 @@ import { jobOf, problem, spawnSpec } from "../jobs.js";
 const env = { devRoot: "/dev", appHome: "/app" };
 const form = (o) => ({ model: "opus", mode: "auto", target: "", flags: {}, ...o });
 const cases = [
-  ["review needs a PR", "pr-review", form({}), "PR is needed", null],
+  ["review needs a PR or a sweep", "pr-review", form({}), "Give a PR, or pick --repo, --all or --requested", null],
+  ["review requested", "pr-review", form({ flags: { requested: true, repo: ["m3"] } }), null,
+    { name: "review requested", task: "/pr-review --repo=m3 --requested" }],
+  ["review all, no hand-off", "pr-review", form({ flags: { all: true, "no-handoff": true } }), null,
+    { name: "review all", task: "/pr-review --all --no-handoff" }],
   ["review rejects a bare number", "pr-review", form({ target: "1459" }), "PR: use RP_25#1459 or a PR link", null],
   ["review a PR", "pr-review", form({ target: "RP_25#1459" }), null,
     { name: "review RP_25#1459", folder: "/dev", task: "/pr-review RP_25#1459" }],
