@@ -19,8 +19,9 @@ import base64, fcntl, json, os, re, select, signal, socket, struct, subprocess, 
 import termios, threading, time, tty, zlib
 
 MPV = next((p for p in ("/opt/homebrew/bin/mpv", "/usr/local/bin/mpv") if os.access(p, os.X_OK)), None)
-# Frame pixels at most, and frames per second: both are CPU in herdr, which decodes every frame.
-MAX_W, MAX_H = 960, 600
+FFPROBE = next((p for p in ("/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe") if os.access(p, os.X_OK)), None)
+# Frame pixels at most (1080p), and frames per second: both are CPU in herdr, which decodes every frame.
+MAX_W, MAX_H = 1920, 1080
 FPS = 24
 START, END = b"\x1b_G", b"\x1b\\"
 CHUNK = 4096  # kitty's largest payload per escape
@@ -37,13 +38,21 @@ def size():
     return cols or 80, rows or 24
 
 
-def wait_for_view(timeout=4):
-    """The viewer peeks this terminal right after starting it (about 2 s): its size and cell size
-    are known only after that resize."""
+def wait_for_view(timeout=10, settle=0.3):
+    """The viewer peeks this terminal after starting it (2 s, more on a busy machine or a hidden
+    window): its size and cell size are known only after that resize. Waits for the resizes to
+    settle so mpv does not get an in-between size."""
     r, w = os.pipe()
     signal.signal(signal.SIGWINCH, lambda *_: os.write(w, b"x"))
-    select.select([r], [], [], timeout)
-    signal.signal(signal.SIGWINCH, signal.SIG_DFL)
+    try:
+        wait = timeout
+        while select.select([r], [], [], wait)[0]:
+            os.read(r, 64)
+            wait = settle
+    finally:
+        signal.signal(signal.SIGWINCH, signal.SIG_DFL)
+        os.close(r)
+        os.close(w)
 
 
 def cell_pixels():
@@ -58,10 +67,28 @@ def cell_pixels():
     return (int(m.group(2)), int(m.group(1))) if m else (7, 16)
 
 
-def frame_size(cols, rows, cw, ch):
-    """A frame with the terminal's shape, so placing it over every cell does not stretch it."""
+def source_size(path):
+    """The video's pixels, or None when ffprobe is missing or cannot read it."""
+    if not FFPROBE:
+        return None
+    try:
+        out = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream=width,height", "-of", "csv=p=0", path],
+                             capture_output=True, text=True, timeout=10).stdout
+        w, h = (int(x) for x in out.strip().split(",")[:2])
+        return (w, h) if w > 0 and h > 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def frame_size(cols, rows, cw, ch, source=None):
+    """A frame with the terminal's shape, so placing it over every cell does not stretch it. It is
+    as large as the terminal and MAX_W x MAX_H allow, but no larger than what shows the source at
+    its own size (more pixels would only cost herdr CPU)."""
     w, h = cols * cw, rows * ch
     scale = min(1.0, MAX_W / w, MAX_H / h)
+    if source:
+        scale = min(scale, max(source[0] / w, source[1] / h))
     return max(64, int(w * scale) // 2 * 2), max(36, int(h * scale) // 2 * 2)
 
 
@@ -151,7 +178,7 @@ def main():
     sock_path = os.path.join(sock_dir, "mpv.sock")
     try:
         cols, rows = size()
-        w, h = frame_size(cols, rows, *cell_pixels())
+        w, h = frame_size(cols, rows, *cell_pixels(), source_size(sys.argv[1]))
         out.write(b"\x1b[?25l\x1b[2J")
         out.flush()
         proc = subprocess.Popen([MPV, "--vo=kitty", f"--vo-kitty-width={w}", f"--vo-kitty-height={h}",

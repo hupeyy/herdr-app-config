@@ -11,13 +11,14 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, appHome, props, closeOverlay, theme, terminals, run } from "herdr";
+import { latestOnly, openIndex, stepIndex } from "./viewer.js";
 
 const NAME = "herdr-media";
 const BAR = 44;
 const pause = (s) => exec("sleep", [String(s)]).catch(() => null);
 
 // One player at a time: a new Play ends the open one (terminal names are unique).
-async function play(path) {
+const play = latestOnly(async (path) => {
   await exec("hc", ["kill", NAME]).catch(() => null);
   const start = () => exec("hc", ["run", "--json", "--bg", "--no-parent", "--no-notify", "--rm", "--name", NAME,
     "--cwd", `${appHome()}/mods/media`, "--", "/usr/bin/python3", "-B", `${appHome()}/mods/media/play.py`, `${appHome()}/${path}`]);
@@ -35,13 +36,13 @@ async function play(path) {
     await pause(0.15);
   }
   throw new Error("The player started but herdr did not show it.");
-}
+});
 
 export default class Media extends View {
-  init(p, cx) {
+  init(_p, cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
-    this.index = Math.max(0, Math.min(p?.index ?? 0, (p?.items?.length ?? 1) - 1));
+    this.index = openIndex(props());
     this.area = null;
     this.error = "";
     if (this.current()?.kind === "video") this.play(cx);
@@ -51,9 +52,7 @@ export default class Media extends View {
   current() { return this.items()[this.index] ?? null; }
 
   step(delta, cx) {
-    const n = this.items().length;
-    if (n < 2) return;
-    this.index = (this.index + delta + n) % n;
+    this.index = stepIndex(this.index, delta, this.items().length);
     this.error = "";
     cx.notify();
   }
