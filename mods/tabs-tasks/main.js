@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, knownAgents, exec, home, watchFolder, checking, readTextFile } from "herdr";
+import { spaces, panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, knownAgents, exec, home, appHome, watchFolder, checking, readTextFile } from "herdr";
 
 // Open decisions in the hx decide event log. A mod cannot import another mod's files, so this
 // repeats the one rule of mods/decisions/store.js it needs: added, and not answered or withdrawn
@@ -32,7 +32,21 @@ function waitingReviews(text) {
   return [...status.values()].filter((s) => s === "pending").length;
 }
 const REVIEW_QUEUES = [["reviews", "reviews/reviews.jsonl"], ["proofs", "proofs/proofs.jsonl"]];
-const REVIEW_NAMES = { reviews: ["PR review", "PR reviews"], proofs: ["proof", "proofs"] };
+const REVIEW_NAMES = { reviews: ["PR review", "PR reviews"], proofs: ["proof", "proofs"], tickets: ["ticket draft", "ticket drafts"] };
+
+// Ticket drafts waiting on Alex: drafts to review now, and follow-ups whose trigger is met.
+// `hx ticket due` owns the trigger rule (it asks GitHub whether PRs merged), so ask hx, not copy it.
+async function waitingTickets() {
+  const hx = (args) => exec("node", [`${appHome()}/hx/hx.mjs`, "ticket", ...args, "--json"], { timeout: 60000 })
+    .then((r) => { if (r.code !== 0) throw new Error(r.stderr.trim() || `hx ticket ${args[0]} failed`); return JSON.parse(r.stdout); });
+  const [drafts, due] = await Promise.all([hx(["list"]), hx(["due"])]);
+  const byId = new Map(drafts.map((r) => [r.id, r]));
+  const item = (r, due) => ({ id: r.id, title: r.title, asker: r.asker?.name ?? null, at: r.created_at ?? null, due });
+  return [...drafts.filter((r) => r.status === "pending" && !r.trigger).map((r) => item(r, null)),
+    ...due.map((d) => item({ ...byId.get(d.id), id: d.id, title: d.title }, d.due))]
+    .sort((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2)));
+}
+const TICKETS_EVERY_MS = 10 * 60 * 1000;
 
 // Claude started from a shell reports itself (OSC 7501) only while it works. Idle, its pane shows
 // the shell or its version ("2.1.337", the claude symlink target). The herdr-resume hook labels
@@ -92,6 +106,32 @@ export default class Tabs extends View {
         if ((await watchFolder(dir).catch(() => null)) === null) return;
       }
     });
+    // Ticket drafts: again on every store change, and every 10 minutes while shown, since a PR merge is not a file change.
+    if (!checking()) {
+      const refresh = (cx) => {
+        this.ticketsAgain = this.ticketsBusy;
+        if (this.ticketsBusy) return;
+        this.ticketsBusy = true;
+        cx.spawn(async () => {
+          do {
+            this.ticketsAgain = false;
+            try {
+              const items = await waitingTickets();
+              setShared("review.tickets", items);
+              setShared("review.open", { ...(shared("review.open") ?? {}), tickets: items.length });
+            } catch (e) { console.log(`review tickets: ${e}`); }
+          } while (this.ticketsAgain);
+          this.ticketsBusy = false;
+        });
+      };
+      cx.spawn(async (cx) => {
+        for (;;) {
+          refresh(cx);
+          if ((await watchFolder(`${home()}/.claude/tickets`).catch(() => null)) === null) return;
+        }
+      });
+      cx.timer.every(TICKETS_EVERY_MS, (cx) => { if (window()?.visible) refresh(cx); });
+    }
   }
 
   render() {

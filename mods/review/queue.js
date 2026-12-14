@@ -5,6 +5,8 @@
 export const KINDS = [
   { key: "reviews", label: "PR reviews", file: "reviews/reviews.jsonl" },
   { key: "proofs", label: "Proofs", file: "proofs/proofs.jsonl" },
+  // No file: the tab bar asks `hx ticket` and shares the items as "review.tickets".
+  { key: "tickets", label: "Ticket drafts" },
 ];
 
 const idNumber = (id) => Number(String(id).replace(/^[A-Z]+-/, "")) || 0;

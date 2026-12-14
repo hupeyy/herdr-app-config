@@ -37,5 +37,6 @@ const log = (...events) => events.map((e) => JSON.stringify(e)).join("\n");
 assert.deepEqual(pending(null), []);
 assert.equal(total({ reviews: [1, 2], proofs: [3] }), 3);
 assert.equal(total({}), 0);
+assert.equal(total({ reviews: [1], tickets: [2, 3] }), 3, "ticket drafts count toward the sum");
 
 console.log("queue tests passed");
