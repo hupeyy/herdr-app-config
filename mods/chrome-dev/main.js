@@ -88,6 +88,8 @@ export default class WorkspaceChrome extends View {
       const ready = div().size(6).rounded_full().bg(t.accent);
       return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(8).pt(4).pb(8).text_size(13)
         .when(collapsed, el => el.px(0).items_center())
+        .child(row("spawn", "terminal", "Spawn agent", false, () => openOverlay({ mod: "spawn", kind: "dialog", width: 600, height: 640 }))
+          .text_color(t.accent))
         .child(row("settings", "settings", "Settings", false, () => openOverlay({ mod: "chrome-dev", kind: "popup", width: 250, height: 108, props: { settingsMenu: true } }))
           .when(Boolean(updates().app.ready), el => el.child(collapsed ? ready.absolute().top(5).right(6) : ready)))
         .child(row("machine", "plus", "Add machine", true, () => run("mod.open", { name: "machine-add" })));
