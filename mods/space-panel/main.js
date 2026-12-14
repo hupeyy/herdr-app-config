@@ -579,7 +579,11 @@ export default class DevWorkspaces extends View {
     const viewer = allPanes.find((p) => p.mod === "agent-view" && space.tabs.some((x) => x.id === p.tab));
     const showing = viewer ? (shared(AGENT_TABS) ?? {})[viewer.pane] : null;
     const viewerOn = Boolean(viewer && space.active && space.tabs.find((x) => x.id === viewer.tab)?.active);
-    const statusOf = (raw, fallback) => (typeof raw?.status === "string" ? raw.status : raw?.status?.state) ?? fallback ?? "idle";
+    // A Claude that stopped on a question (the Reader's "reader.asks" label) waits on Alex too.
+    const statusOf = (raw, fallback) => {
+      const s = (typeof raw?.status === "string" ? raw.status : raw?.status?.state) ?? fallback ?? "idle";
+      return s !== "working" && raw?.labels?.["reader.asks"] ? "blocked" : s;
+    };
     const msgOf = (raw) => raw?.report?.msg ?? raw?.status?.msg ?? "";
     const go = (pane) => () => { run("space.select", { id: space.id }); run("tab.select", { id: pane.tab }); run("pane.focus", { pane: pane.pane }); };
     const paneName = (pane) => {
@@ -1181,7 +1185,7 @@ export default class DevWorkspaces extends View {
     this.balls = ballsFor(spaces().map((s) => s.id));
     this.loadBalls(_cx);
     this.anyWorking = spaces().some((s) => (this.spaceStatus.get(s.id) ?? s.status) === "working");
-    const waiting = new Set(spaces().filter((s) => s.status === "blocked").map((s) => s.id));
+    const waiting = new Set(spaces().filter((s) => (this.spaceStatus.get(s.id) ?? s.status) === "blocked").map((s) => s.id));
     for (const id of waiting) if (!this.openedAt.has(id)) this.openedAt.set(id, this.ballTick);
     for (const id of this.openedAt.keys()) if (!waiting.has(id)) this.openedAt.delete(id);
     this.anyWaiting = this.openedAt.size > 0;

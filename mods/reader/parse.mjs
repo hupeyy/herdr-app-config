@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const PROJECTS = join(homedir(), ".claude", "projects");
 const STATE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "data", "reader");
-const VERSION = 12; // bump when items change shape: older state is parsed again from the start
+const VERSION = 13; // bump when items change shape: older state is parsed again from the start
 const KEEP = 400; // items kept for a Reader that opens late
 const CHUNK = 8 * 2 ** 20; // read at most this much per run, so a huge first read stays under exec's limits
 const HEAD = 6; // tool result lines shown before folding
@@ -152,6 +152,57 @@ function lastQuestionOf(text) {
   return { text: short(endsAsking ? sentence : asking[0].q, 240), numbered: numberedOut };
 }
 
+// Every question in a reply, wherever it sits: [{ text, at, last }]. Code (fenced or inline),
+// URLs, link targets, quoted text and quoted lines are not the agent asking, so they never count. `last` marks
+// a question on the reply's last line; any other one is asked mid-reply.
+function questionsOf(text) {
+  const lines = String(text).replace(/\r/g, "").split("\n");
+  const end = lines.findLastIndex((l) => l.trim());
+  const found = [];
+  let fence = null;
+  lines.forEach((raw, at) => {
+    const mark = raw.match(/^\s*(`{3,}|~{3,})/);
+    if (mark) { if (!fence) fence = mark[1]; else if (mark[1][0] === fence[0] && mark[1].length >= fence.length) fence = null; return; }
+    if (fence || /^\s*>/.test(raw)) return;
+    const line = raw
+      .replace(/`[^`\n]*`/g, " ")
+      .replace(/"[^"\n]*"|\u201c[^\u201d\n]*\u201d/g, " ")
+      .replace(/\]\([^)\s]*\)/g, "]")
+      .replace(/\b(?:https?|file):\/\/\S+/g, " ")
+      .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+      .replace(/^\s*(?:[-*+]|\d+[.)]|#{1,6})\s+/, "")
+      .replace(/\*\*|__/g, "")
+      .trim();
+    for (const s of line.split(/(?<=[.!?])\s+/)) {
+      const q = s.replace(/^[|\s]+/, "").trim();
+      if (/\?["')\]*_]*$/.test(q) && /[A-Za-z]/.test(q)) found.push({ text: short(q, 240), at, last: at === end });
+    }
+  });
+  return found;
+}
+
+// The reply-shape markers (CLAUDE.md "Reply shape"): ASK when it asks anything, NEXT for its
+// "NEXT: <step>" line, DONE when its first line opens with "Done". `mid` counts questions asked
+// before the last line, which the shape rule forbids.
+function replyShape(text) {
+  const questions = questionsOf(text);
+  const lines = String(text).split("\n").map((l) => l.replace(/\*\*|__/g, "").trim()).filter(Boolean);
+  const next = lines.map((l) => l.match(/^NEXT:\s*(.+)$/i)?.[1]).filter(Boolean).pop() ?? null;
+  const done = /^done\b/i.test(lines[0] ?? "");
+  if (!questions.length && !next && !done) return null;
+  return { questions, mid: questions.filter((q) => !q.last).length, next: next && short(next, 240), done };
+}
+
+// What the reply leaves open for Alex: lastQuestionOf's answer, else its last mid-reply question.
+// `all` lists every question, so none is lost below the fold.
+function waitingOf(text, shape = replyShape(text)) {
+  const all = shape?.questions ?? [];
+  const q = lastQuestionOf(text);
+  // lastQuestionOf reads code and quotes too: a "?" that only sits there asks nothing.
+  if (q && !(all.length === 0 && /\?\W*$/.test(q.text))) return { ...q, all };
+  return all.length ? { text: all.at(-1).text, open: true, choices: [], numbered: [], all } : null;
+}
+
 function toolSummary(name, input = {}) {
   if (name === "Bash" || name === "PowerShell") return { label: input.description || short(input.command, 120), detail: String(input.command ?? "").slice(0, 20000) }; // whole command: the Reader copies it and shows all of it
   if (["Edit", "Write", "Read", "NotebookEdit"].includes(name)) return { label: input.file_path ?? "", file: input.file_path };
@@ -209,9 +260,10 @@ function take(line) {
     }
     for (const c of Array.isArray(content) ? content : []) {
       if (c.type === "text" && c.text?.trim()) {
-        push({ k: "asst", t, text: c.text });
+        const shape = replyShape(c.text);
+        push({ k: "asst", t, text: c.text, ...(shape ? { shape } : {}) });
         touch(c.text);
-        state.lastQuestion = lastQuestionOf(c.text);
+        state.lastQuestion = waitingOf(c.text, shape);
       } else if (c.type === "tool_use") {
         if (c.name === "Skill" && c.input?.skill) state.skill = { name: `/${c.input.skill}`, t };
         state.toolNames[c.id] = c.name;

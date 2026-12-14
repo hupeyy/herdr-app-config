@@ -24,6 +24,7 @@ const FOLLOW = "reader.follow"; // { terminal: false } chats with Follow turned 
 // A terminal label, so a Reader you closed stays closed. Not shared state keyed by address: hc
 // reuses addresses after a restart, and a new terminal then looked like one you had closed.
 const OPENED = "reader.opened";
+const ASKS = "reader.asks"; // terminal label: questions the agent's last reply left open (noteAsks)
 const SHOWN = 40; // items drawn before "Show earlier"; each word is an element, so keep this small
 const LONG = 2400; // reply characters drawn before "Show more"
 // Words drawn in full color per frame. Every word is an element and herdr stops a render that
@@ -287,7 +288,7 @@ export default class Reader extends View {
     const p = props() ?? {};
     this.auto = Boolean(p.auto);
     if (this.auto) {
-      if (!checking()) cx.timer.every(700, () => { if (shared("reader.off")) this.closeAll(); else this.autoOpen(); this.nameTabs(); });
+      if (!checking()) cx.timer.every(700, () => { if (shared("reader.off")) this.closeAll(); else this.autoOpen(); this.nameTabs(); this.noteAsks(); });
       return;
     }
     this.terminal = p.terminal ?? null;
@@ -713,6 +714,36 @@ export default class Reader extends View {
     if (terms.find((x) => x.address === claude.terminal)?.labels?.[OPENED]) return;
     exec("hc", ["label", claude.terminal, `${OPENED}=1`]).catch(() => null);
     run("pane.split", { pane: claude.pane, direction: "right", mod: "reader", props: { terminal: claude.terminal } });
+  }
+
+  // A Claude that stopped on a question marks its space as waiting: each time a Claude terminal
+  // stops working, its transcript is read and the ASKS label set to the open question count
+  // (space-panel shows such an agent as blocked). Every Claude, also those with no Reader open.
+  async noteAsks() {
+    if (this.asking) return;
+    this.askSeen ??= new Map();
+    const stateOf = (x) => (typeof x.status === "string" ? x.status : x.status?.state) ?? "idle";
+    const due = [];
+    const stale = [];
+    for (const x of terminals()) {
+      if (!x.labels?.["claude.session"]) { if (x.labels?.[ASKS]) stale.push(x.address); continue; }
+      if (stateOf(x) === "working") { this.askSeen.delete(x.address); continue; }
+      const seen = `${stateOf(x)}|${x.status_ms ?? ""}|${x.labels["claude.session"]}`;
+      if (this.askSeen.get(x.address) !== seen) due.push([x, seen]);
+    }
+    if (!due.length && !stale.length) return;
+    this.asking = true;
+    try {
+      for (const address of stale) await exec("hc", ["label", address, `${ASKS}=`]).catch(() => null);
+      for (const [x, seen] of due) {
+        const r = await exec("node", [`${appHome()}/mods/reader/parse.mjs`, x.labels["claude.session"]], { timeout: 60000 }).catch(() => null);
+        let q;
+        try { q = JSON.parse(r?.stdout ?? "").waiting?.question; } catch { continue; } // retried next tick
+        this.askSeen.set(x.address, seen);
+        const n = q ? Math.max(1, q.all?.length ?? 0) : 0;
+        if (String(n || "") !== (x.labels[ASKS] ?? "")) await exec("hc", ["label", x.address, `${ASKS}=${n || ""}`]).catch(() => null);
+      }
+    } finally { this.asking = false; }
   }
 
   // Claude tabs are named "<Pokemon> - <name>" ("Vanillite - herdr config"): the herdr phone app
@@ -1195,6 +1226,7 @@ export default class Reader extends View {
       const long = it.text.length > LONG && !this.open.has(id);
       const text = long ? `${it.text.slice(0, LONG)}…` : it.text;
       return v_flex().id(id).gap(4).px(14).py(7)
+        .when(Boolean(it.shape), (el) => el.child(this.shapeHead(t, it.shape, id)))
         .child(this.selectable(id, text))
         .when(long, (el) => el.child(div().id(`${id}-more`).text_size(11.5).text_color(t.accent).cursor_pointer()
           .on_click((_e, cx) => { this.open.add(id); this.refresh(cx); }).child(`Show more (${(it.text.length - LONG).toLocaleString()} characters)`)))
@@ -1254,6 +1286,26 @@ export default class Reader extends View {
         .child(div().text_color(tone).child(glyph)).child(div().min_w(0).truncate().child(it.text)).child(div().text_color(t.dim).child(clock(it.t)));
     }
     return null;
+  }
+
+  // A reply's ASK / NEXT / DONE chips, then every question it asks, pinned above the text so one
+  // asked mid-reply is not lost in the body (parse.mjs replyShape).
+  shapeHead(t, shape, id) {
+    const chip = (key, label, color, tip) => div().id(`${id}-${key}`).flex_none().px(6).rounded(4).border_1().border_color(color)
+      .text_size(10.5).font_weight(700).text_color(color).tooltip(tip).child(label);
+    const asks = shape.questions ?? [];
+    const chips = h_flex().gap(6).items_center()
+      .when(asks.length > 0, (el) => el.child(chip("ask", asks.length > 1 ? `ASK ${asks.length}` : "ASK", t.blocked,
+        shape.mid ? `${shape.mid} asked before the last line` : "Asks on the last line")))
+      .when(Boolean(shape.next), (el) => el.child(chip("next", "NEXT", t.accent, shape.next))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(shape.next)))
+      .when(Boolean(shape.done), (el) => el.child(chip("done", "DONE", t.done, "The reply opens with its outcome")));
+    if (!asks.length) return chips;
+    return v_flex().gap(4).p(8).rounded(6).border_1().border_color(t.blocked).bg(t.surface)
+      .child(chips)
+      .children(asks.map((q, k) => h_flex().id(`${id}-q${k}`).gap(6).items_start().text_size(12.5)
+        .child(div().flex_none().text_color(t.blocked).font_weight(700).child("?"))
+        .child(div().flex_1().min_w(0).child(this.inline(t, q.text, `${id}-qt${k}`, { bold: true })))));
   }
 
   // The view of a built-in command: its recorded output, or what the Reader knows itself when
@@ -1466,9 +1518,14 @@ export default class Reader extends View {
           .child(btn("send", "Send answers", ready, (_e, cx) => { if (ready) this.send(draft, cx); })),
       ]);
     }
+    // Every question the reply asked, so one asked mid-reply shows here too.
+    const asked = q.all?.length > 1
+      ? q.all.map((x, k) => h_flex().id(`dq-${k}`).gap(6).items_start().child(div().flex_none().text_color(t.blocked).font_weight(700).child("?")).child(div().flex_1().min_w(0).child(this.inline(t, x.text, `dq-text-${k}`))))
+      : [this.inline(t, q.text, "dq-text")];
+    const title = q.all?.length > 1 ? `Claude is waiting on you · ${q.all.length} questions` : "Claude is waiting on you";
     if (q.open) {
-      return frame("Claude is waiting on you", [
-        this.inline(t, q.text, "dq-text"),
+      return frame(title, [
+        ...asked,
         ...(q.choices ?? []).map((o) => h_flex().id(`co-${o.n}`).gap(8).items_center().px(8).py(5).rounded(6).cursor_pointer()
           .border_1().border_color(t.input).bg(t.background).hover((st) => st.border_color(t.accent))
           .on_click((_e, cx) => this.send(o.send, cx))
@@ -1478,9 +1535,7 @@ export default class Reader extends View {
         h_flex().flex_none().gap(6).child(btn("reply", "Reply in chat", true, () => this.goToChat())),
       ]);
     }
-    return frame("Claude is waiting on you", [
-      this.inline(t, q.text, "dq-text"),
-    ], [
+    return frame(title, asked, [
       h_flex().flex_none().gap(6)
         .child(btn("yes", "Yes", true, (_e, cx) => this.send("yes", cx)))
         .child(btn("no", "No", false, (_e, cx) => this.send("no", cx)))
