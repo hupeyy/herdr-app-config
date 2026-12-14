@@ -32,8 +32,10 @@ export const PROOF_USAGE = `Proofs for Alex (screenshots, GIFs, videos; reviewed
                                        answer comes to your pane as "Proof P-n ... approved|rejected"
   hx proof list [--pending] [--ticket <KEY>] [--json]
   hx proof show <P-n> [--json]         status, note, files and Alex's answer
-  hx proof approve <P-n> [note...] [--by <name>]
-  hx proof reject <P-n> <note...> [--by <name>]   records it, then sends it to the asker
+  hx proof approve <P-n> [note...] | reject <P-n> <note...> | undo <P-n>
+                                       the Proofs page only (refused from an agent pane: a relay
+                                       cannot approve). undo: an approval or rejection made by
+                                       mistake; the proof waits again and the agent is told
   hx proof deliver <P-n>               send the answer again after a failed delivery
   hx proof withdraw <P-n> --reason "<why>"
   The store is ~/.claude/proofs/proofs.jsonl (append-only); --store <file> or HX_PROOFS uses another.`;

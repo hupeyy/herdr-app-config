@@ -17,7 +17,7 @@ export function foldReviews(text, shape, more = () => {}) {
     if (e.ev === "add") {
       byId.set(e.id, {
         id: e.id, ...shape(e), asker: e.asker ?? null, replaces: e.replaces ?? null,
-        status: "pending", verdict_note: null, answered_at: null, answered_by: null, delivery: null, created_at: e.at,
+        status: "pending", verdict_note: null, answered_at: null, answered_by: null, delivery: null, undone: [], created_at: e.at,
       });
       continue;
     }
@@ -26,6 +26,10 @@ export function foldReviews(text, shape, more = () => {}) {
     if ((e.ev === "approve" || e.ev === "reject") && r.status === "pending") {
       Object.assign(r, { status: e.ev === "approve" ? "approved" : "rejected", verdict_note: e.note || null, answered_at: e.at, answered_by: e.by ?? "Alex", delivery: null });
       more(r, e);
+    } else if (e.ev === "undo" && isAnswered(r)) {
+      // Alex took the answer back (P-3: a rejection note sent with Approve): the item waits again.
+      r.undone.push({ status: r.status, note: r.verdict_note, at: e.at });
+      Object.assign(r, { status: "pending", verdict_note: null, answered_at: null, answered_by: null, delivery: null });
     } else if (e.ev === "withdraw" && r.status === "pending") Object.assign(r, { status: "withdrawn", verdict_note: e.reason ?? "", answered_at: e.at });
     else if (e.ev === "delivery" && r.status === e.of) r.delivery = { to: e.to, name: e.name ?? null, ok: e.ok, error: e.error ?? null, fallback: e.fallback ?? null, at: e.at };
     // An approve or reject that comes after the answer is ignored, so it cannot change answer fields.
@@ -38,7 +42,10 @@ export const nextId = (records, prefix) => `${prefix}-${records.reduce((max, r) 
 
 export const isPending = (r) => r.status === "pending";
 
-export const undelivered = (r) => (r.status === "approved" || r.status === "rejected") && r.delivery?.ok === false;
+export const isAnswered = (r) => r.status === "approved" || r.status === "rejected";
+
+// An undo's notice is a delivery too: the agent must hear that the earlier answer no longer holds.
+export const undelivered = (r) => (isAnswered(r) || (isPending(r) && r.undone.length > 0)) && r.delivery?.ok === false;
 
 // Pending first (oldest first: the first posted is the first reviewed), then answered, newest first.
 export function ordered(records) {

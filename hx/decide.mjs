@@ -26,13 +26,18 @@ export const DECIDE_USAGE = `Decisions for Alex (one store, shown in the Decisio
                                        values when given), not a list of choices. add refuses one that
                                        matches no --option. The why goes in --reason.
                 [--reason "<why>"] [--ticket <KEY>] [--option <A> --option <B> ...]
-                [--owner manager] [--command "<exact command for Alex>"] [--asker <target>]
-                                       prints the id (D-n). The asker is your own pane unless --asker
+                [--owner manager] [--command "<exact command for Alex>"] [--asker <target>] [--approval]
+                                       prints the id (D-n). The asker is your own pane unless --asker.
+                                       --approval: the answer lets someone file, merge, post, publish or
+                                       deploy, so only Alex's panel answers it (set on its own when the
+                                       decision or command names one of those)
   hx decide list [--open] [--ticket <KEY>] [--json]
   hx decide show <D-n> [--json]
   hx decide edit <D-n> [--context "<plain words>"] [--suggestion "<answer>" [--reason "<why>"]]
-  hx decide answer <D-n> <text> [--by <name>] [--more | --final]
-                                       records it, then sends it to the owner (the asker, or the
+  hx decide answer <D-n> <text> [--more | --final]
+                                       from an agent or shell: records Alex's own chat words as a relay
+                                       ("relayed by <you>"); refused for an approval decision, which only
+                                       the Decisions panel answers. Records it, then sends it to the owner (the asker, or the
                                        manager when the asker's pane is gone). A text that asks for
                                        more ("explain ...", "why ...", ends with "?", or --more) keeps
                                        the decision open as a question: the asker and the manager get
@@ -46,7 +51,7 @@ export const DECIDE_USAGE = `Decisions for Alex (one store, shown in the Decisio
 
 // ---- argv: --option repeats, so decide parses its own ----
 
-const FLAGS = ["json", "open", "more", "final"];
+const FLAGS = ["json", "open", "more", "final", "approval", "panel"];
 const REPEATED = ["option"];
 
 function parse(argv) {
@@ -116,6 +121,23 @@ const get = (records, id) => {
   return r;
 };
 
+// ---- who answers ----
+
+// The panels run hx from the app, which has no HC_TERMINAL_ID; every agent pane has one. This
+// stops a relay or a slip, not a hostile agent: anything that runs as Alex can write the store.
+export const fromPanel = (opt) => Boolean(opt.panel) && !process.env.HC_TERMINAL_ID;
+export const PANEL_ONLY = "A relay from a manager or agent cannot approve (RPT-5372). Tell Alex it waits in the panel.";
+
+// File, merge, post, publish, deploy: an answer that lets an agent act outside this machine.
+const APPROVAL_WORDS = /\b(file|filing|merge|merging|post|posting|publish|deploy|release)\b/i;
+const isApproval = (opt, fields) => Boolean(opt.approval) || APPROVAL_WORDS.test(`${fields.decision} ${fields.command ?? ""}`);
+
+function relayer(hx) {
+  const own = process.env.HC_TERMINAL_ID;
+  if (!own) return "a shell outside herdr";
+  try { return hx.displayName(hx.state(), own); } catch { return own; }
+}
+
 // ---- delivery ----
 
 export const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
@@ -143,7 +165,8 @@ const asksForMore = (text) => /^(explain|what|why|how|can you|could you|tell me 
 
 function message(rec, note) {
   const head = `Decision ${rec.id} (${rec.ticket ?? "no ticket"}): ${oneLine(rec.decision)}`;
-  if (rec.status !== "question") return `${head} -> ${rec.answered_by}: ${oneLine(rec.answer)}${note}`;
+  const relay = rec.relayed_by ? ` (relayed by ${rec.relayed_by} from chat)` : "";
+  if (rec.status !== "question") return `${head} -> ${rec.answered_by}${relay}: ${oneLine(rec.answer)}${note}`;
   const q = rec.questions.at(-1);
   return `${head} -> ${q.by} asks before deciding: "${oneLine(q.text)}"${note} The decision stays open. Put the explanation in its context (hx decide edit ${rec.id} --context "...") or tell the manager; Alex then answers in the Decisions panel.`;
 }
@@ -233,7 +256,8 @@ function showText(r) {
     `Asker:      ${r.asker?.name ?? "?"}${r.asker?.terminal ? ` (${r.asker.terminal}${r.asker.space ? `, ${r.asker.space}` : ""})` : ""}; owner: ${r.owner}`,
     `Created:    ${r.created_at}`,
     ...r.questions.map((q) => `Question:   ${q.text}  (${q.by}, ${q.at})`),
-    ...(r.status === "answered" ? [`Answer:     ${r.answer}  (${r.answered_by}, ${r.answered_at})`] : []),
+    ...(r.approval ? ["Approval:   yes (only the Decisions panel answers it)"] : []),
+    ...(r.status === "answered" ? [`Answer:     ${r.answer}  (${r.answered_by}${r.relayed_by ? `, relayed by ${r.relayed_by}` : ""}, ${r.answered_at})`] : []),
     ...(r.status === "withdrawn" ? [`Withdrawn:  ${r.withdrawn_reason}  (${r.answered_at})`] : []),
     ...(r.delivery ? [`Delivery:   ${deliveryText(r.delivery)}`] : []),
     ...(r.links.length ? [`Links:      ${r.links.join(", ")}`] : []),
@@ -270,10 +294,11 @@ export function decide(argv, hx) {
       command: opt.command?.trim() || null,
       owner, asker: askerOf(hx, opt),
     };
+    fields.approval = isApproval(opt, fields);
     checkSuggestion(fields.suggestion.answer, fields.options);
     const e = append((records) => ({ ev: "add", id: nextId(records), ...fields }));
     warnIfTechnical(e.id, fields.context);
-    return print(opt, { id: e.id }, e.id);
+    return print(opt, { id: e.id, approval: fields.approval }, fields.approval ? `${e.id} (an approval: only Alex's panel answers it)` : e.id);
   }
 
   if (sub === "list" || !sub) {
@@ -289,11 +314,15 @@ export function decide(argv, hx) {
 
   if (sub === "answer") {
     const answer = need(rest.slice(1).join(" "), "the answer").trim();
+    const panel = fromPanel(opt);
+    const relayedBy = panel ? null : relayer(hx);
     const e = append((records) => {
       const r = get(records, need(rest[0], "an id"));
       if (!isOpen(r)) throw new hx.Refused(`${r.id} is already ${r.status}${r.answer ? `: ${oneLine(r.answer)}` : ""}`);
       const more = opt.more || (!opt.final && asksForMore(answer));
-      return { ev: "answer", id: r.id, answer, by: opt.by ?? "Alex", ...(more ? { more: true } : {}) };
+      // A relayed question keeps the decision open, so it is safe even for an approval.
+      if (r.approval && !panel && !more) throw new hx.Refused(`${r.id} is an approval: only Alex's answer in the Decisions panel counts. ${PANEL_ONLY}`);
+      return { ev: "answer", id: r.id, answer, by: "Alex", via: panel ? "panel" : "relay", ...(relayedBy ? { relayed_by: relayedBy } : {}), ...(more ? { more: true } : {}) };
     });
     const d = deliver(hx, get(read(storePath()), e.id));
     return print(opt, { id: e.id, answer, question: Boolean(e.more), delivery: d },

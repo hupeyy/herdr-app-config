@@ -49,7 +49,7 @@ export function initReviews(view, cx) {
 
 export const pendingReviews = (view) => (view.reviews ?? []).filter(isPending).length;
 
-const hxReview = (verb, args) => exec("node", [HX(), "review", verb, ...args], { timeout: 150000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+const hxReview = (verb, args) => exec("node", [HX(), "review", verb, ...args, "--panel"], { timeout: 150000 }).catch((e) => ({ code: 1, stderr: String(e) }));
 const failure = (out) => (out.stderr || out.stdout || "failed").trim().replace(/^hx: /, "");
 
 function answer(view, r, verb, cx) {

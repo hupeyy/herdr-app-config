@@ -133,7 +133,7 @@ export default class Decisions extends View {
 
   hx(args) {
     const extra = props()?.store ? ["--store", this.store] : [];
-    return exec("node", [`${appHome()}/hx/hx.mjs`, "decide", ...args, ...extra], { timeout: 150000 });
+    return exec("node", [`${appHome()}/hx/hx.mjs`, "decide", ...args, "--panel", ...extra], { timeout: 150000 });
   }
 
   // `hx decide answer` saves the answer first and then delivers it, so a failed delivery
@@ -219,7 +219,7 @@ export default class Decisions extends View {
       }
     } else if (r.status === "answered") {
       col.child(v_flex().gap(2)
-        .child(this.label(t, `${r.answered_by ?? "Alex"} answered · ${age(r.answered_at)}`))
+        .child(this.label(t, `${r.answered_by ?? "Alex"} answered${r.relayed_by ? ` (relayed by ${r.relayed_by})` : ""} · ${age(r.answered_at)}`))
         .child(div().text_size(12.5).text_color(t.done).child(r.answer)));
       const d = r.delivery;
       if (d?.ok) col.child(div().text_size(11).text_color(t.dim).child(`Sent to ${d.name ?? d.to}${d.fallback ? ` (${d.fallback})` : ""}`));

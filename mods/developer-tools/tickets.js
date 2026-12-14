@@ -43,10 +43,10 @@ function answer(view, r, verb, cx) {
   view.ticketBusy = r.id; view.ticketError = "";
   cx.notify();
   cx.spawn(async (cx) => {
-    const args = verb === "deliver" ? [r.id] : [r.id, ...(note ? [note] : [])];
-    const out = await exec("node", [`${appHome()}/hx/hx.mjs`, "ticket", verb, ...args], { timeout: 150000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+    const args = verb === "deliver" || verb === "undo" ? [r.id] : [r.id, ...(note ? [note] : [])];
+    const out = await exec("node", [`${appHome()}/hx/hx.mjs`, "ticket", verb, ...args, "--panel"], { timeout: 150000 }).catch((e) => ({ code: 1, stderr: String(e) }));
     if (out.code !== 0) view.ticketError = (out.stderr || out.stdout || "failed").trim().replace(/^hx: /, "");
-    else if (verb !== "deliver") {
+    else if (verb !== "deliver" && verb !== "undo") {
       view.ticketNote.set_value("");
       // Move on to the next draft that waits, so a batch reviews in one pass.
       view.ticketOpen = ordered(view.tickets).find((x) => isPending(x) && x.id !== r.id)?.id ?? r.id;
@@ -80,9 +80,11 @@ function detail(view, t, r, cx) {
         .child(Input.new(view.ticketNote).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
       .child(view.button(`approve-${r.id}`, busy ? "Sending…" : "Approve", (cx) => answer(view, r, "approve", cx), { primary: true, label: `Approve ${r.id}` }))
       .child(view.button(`reject-${r.id}`, "Reject", (cx) => answer(view, r, "reject", cx), { label: `Reject ${r.id}` }))
+      .when(undelivered(r), (el) => el.child(view.button(`deliver-${r.id}`, "Send undo again", (cx) => answer(view, r, "deliver", cx), { tooltip: r.delivery?.error ?? "" })))
     : h_flex().gap(8).items_center().p(10).border_t(1).border_color(t.border)
       .child(div().flex_1().text_size(12).text_color(t.muted).child(answered(r)))
       .when(Boolean(r.url), (el) => el.child(view.button(`link-${r.id}`, `Open ${r.key}`, (cx) => cx.open_url(r.url))))
+      .when(r.status === "approved" || r.status === "rejected", (el) => el.child(view.button(`undo-${r.id}`, busy ? "Sending…" : `Undo ${r.status === "approved" ? "approval" : "rejection"}`, (cx) => answer(view, r, "undo", cx), { label: `Undo the answer on ${r.id}`, tooltip: "It waits for your answer again; the agent is told not to act on this one" })))
       .when(undelivered(r), (el) => el.child(view.button(`deliver-${r.id}`, "Send again", (cx) => answer(view, r, "deliver", cx), { tooltip: r.delivery?.error ?? "" })));
   return v_flex().flex_1().min_w(0).h_full()
     .child(v_flex().id("ticket-detail").flex_1().min_h(0).overflow_y_scrollbar().p(14).gap(10)

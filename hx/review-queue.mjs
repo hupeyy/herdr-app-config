@@ -2,16 +2,16 @@
 // sending Alex's answer to the agent that asked (the way hx decide answers go).
 
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { oneLine, route, withLock } from "./decide.mjs";
+import { fromPanel, oneLine, PANEL_ONLY, route, withLock } from "./decide.mjs";
 
-// --json and --pending take no value; flags named in `many` collect into a list.
+// --json, --pending and --panel take no value; flags named in `many` collect into a list.
 export function parse(argv, many = []) {
   const pos = [], opt = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) { pos.push(a); continue; }
     const key = a.slice(2);
-    if (key === "json" || key === "pending") { opt[key] = true; continue; }
+    if (key === "json" || key === "pending" || key === "panel") { opt[key] = true; continue; }
     const value = argv[++i];
     if (value === undefined) throw new Error(`--${key} needs a value`);
     if (many.includes(key)) (opt[key] ??= []).push(value);
@@ -41,7 +41,7 @@ export function reviewStore({ path, fold, prefix, noun, list }) {
     if (!r) throw new Error(`no ${noun} ${id} (${list})`);
     return r;
   };
-  return { read, append, get };
+  return { read, append, get, noun };
 }
 
 export function askerOf(hx, opt) {
@@ -71,26 +71,43 @@ export function deliver(hx, store, r, text) {
 export const deliveryText = (d, retry) => (d.ok ? `sent to ${d.name ?? d.to}${d.fallback ? ` (${d.fallback})` : ""}`
   : `NOT delivered${d.to ? ` to ${d.name ?? d.to}` : ""}: ${d.error}. Retry: ${retry}`);
 
-// approve, reject, deliver and withdraw work the same for every queue. `approveFields(opt, record)`
-// adds a queue's own fields to the approve event.
+const undoMessage = (store, r) => `${store.noun[0].toUpperCase()}${store.noun.slice(1)} ${r.id}: Alex took back the "${r.undone.at(-1).status}" answer. It waits for a new answer from Alex. Do not act on the earlier answer; if you already posted or filed it, tell Alex what to remove.`;
+
+// approve, reject, undo, deliver and withdraw work the same for every queue. Only Alex's panel may
+// answer or undo (a relay from a manager or agent is refused). `approveFields(opt, record)` adds a
+// queue's own fields to the approve event.
 export function answerCommand(hx, store, sub, rest, opt, { isPending, message, retry, approveFields = () => ({}) }) {
+  if (["approve", "reject", "undo"].includes(sub) && !fromPanel(opt)) {
+    throw new hx.Refused(`only Alex answers a ${store.noun}, in its Developer tools page. ${PANEL_ONLY}`);
+  }
   if (sub === "approve" || sub === "reject") {
     const note = rest.slice(1).join(" ").trim();
     if (sub === "reject") need(note, "a note that says what to fix");
     const e = store.append((records) => {
       const r = store.get(records, need(rest[0], "an id"));
       if (!isPending(r)) throw new hx.Refused(`${r.id} is already ${r.status}`);
-      return { ev: sub, id: r.id, note, by: opt.by ?? "Alex", ...(sub === "approve" ? approveFields(opt, r) : {}) };
+      return { ev: sub, id: r.id, note, by: "Alex", via: "panel", ...(sub === "approve" ? approveFields(opt, r) : {}) };
     });
     const status = sub === "approve" ? "approved" : "rejected";
     const r = store.get(store.read(), e.id);
     const d = deliver(hx, store, r, message(r));
     return print(opt, { id: e.id, status, delivery: d }, `${status} ${e.id}; ${deliveryText(d, retry)}`);
   }
+  if (sub === "undo") {
+    const e = store.append((records) => {
+      const r = store.get(records, need(rest[0], "an id"));
+      if (r.status !== "approved" && r.status !== "rejected") throw new hx.Refused(`${r.id} is ${r.status}: only an approved or rejected answer can be undone`);
+      return { ev: "undo", id: r.id, by: "Alex", via: "panel" };
+    });
+    const r = store.get(store.read(), e.id);
+    const d = deliver(hx, store, r, undoMessage(store, r));
+    return print(opt, { id: e.id, status: r.status, delivery: d }, `${e.id} waits again; ${deliveryText(d, retry)}`);
+  }
   if (sub === "deliver") {
     const r = store.get(store.read(), need(rest[0], "an id"));
-    if (r.status !== "approved" && r.status !== "rejected") throw new hx.Refused(`${r.id} is ${r.status}: nothing to deliver`);
-    const d = deliver(hx, store, r, message(r));
+    const undone = isPending(r) && r.undone?.length > 0;
+    if (r.status !== "approved" && r.status !== "rejected" && !undone) throw new hx.Refused(`${r.id} is ${r.status}: nothing to deliver`);
+    const d = deliver(hx, store, r, undone ? undoMessage(store, r) : message(r));
     return print(opt, { id: r.id, delivery: d }, `${r.id}: ${deliveryText(d, retry)}`);
   }
   if (sub === "withdraw") {

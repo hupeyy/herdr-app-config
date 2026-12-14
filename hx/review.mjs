@@ -29,6 +29,8 @@ export const REVIEW_USAGE = `PR reviews for Alex (checked in Developer tools > R
   hx review list [--pending] [--json]
   hx review show <R-n> [--json]        the whole draft, its status and Alex's answer
   hx review approve <R-n> [note...] [--outcome <other outcome>] | reject <R-n> <note...> (send back to the agent)
+                                       the Reviews page only (refused from an agent pane: a relay
+                                       cannot approve). hx review undo <R-n>: before it is posted
   hx review deliver <R-n> | withdraw <R-n> --reason "<why>"
   The store is ~/.claude/reviews/reviews.jsonl (append-only); --store <file> or HX_REVIEWS uses another.`;
 

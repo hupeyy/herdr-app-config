@@ -345,12 +345,12 @@ function lsText(st) {
 const need = (v, what) => { if (v === undefined || v === "") throw new Error(`missing ${what} (hx help)`); return v; };
 
 async function main(argv) {
-  const { pos, opt } = parseArgs(argv);
   // decide parses its own flags and reads herdr state only when it needs a pane.
   if (argv[0] === "decide") return decide(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
   if (argv[0] === "proof") return proof(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
   if (argv[0] === "ticket") return ticket(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
   if (argv[0] === "review") return review(argv.slice(1), { state, findAgent, where, displayName, isAgent, wakeIfHibernated, run, Refused });
+  const { pos, opt } = parseArgs(argv);
   const [cmd, sub, ...rest] = pos;
   if (!cmd || cmd === "help" || opt.help) return print({}, null, USAGE);
   const st = state();

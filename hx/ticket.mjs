@@ -25,7 +25,10 @@ export const TICKET_USAGE = `Ticket drafts for Alex (reviewed in Developer tools
   hx ticket filed <T-n> <KEY> [--url <url>]   after filing an approved draft
   hx ticket list [--pending] [--json]
   hx ticket show <T-n> [--json]        the whole draft, its status and Alex's answer
-  hx ticket approve <T-n> [note...] | reject <T-n> <note...> | deliver <T-n> | withdraw <T-n> --reason "<why>"
+  hx ticket approve <T-n> [note...] | reject <T-n> <note...> | undo <T-n>
+                                       the Tickets page only (refused from an agent pane: a relay
+                                       cannot approve). undo: before it is filed
+  hx ticket deliver <T-n> | withdraw <T-n> --reason "<why>"
   The store is ~/.claude/tickets/drafts.jsonl (append-only); --store <file> or HX_TICKETS uses another.`;
 
 function readBody(path) {

@@ -18,7 +18,7 @@ export function fold(text) {
       byId.set(e.id, {
         id: e.id, ticket: e.ticket ?? null, asker: e.asker ?? null, owner: e.owner ?? "asker",
         decision: e.decision, context: e.context, options: e.options ?? [], suggestion: e.suggestion ?? null,
-        command: e.command ?? null, status: "open", answer: null, answered_at: null, answered_by: null,
+        command: e.command ?? null, approval: Boolean(e.approval), status: "open", answer: null, answered_at: null, answered_by: null, relayed_by: null,
         withdrawn_reason: null, links: [], delivery: null, questions: [], created_at: e.at,
       });
       continue;
@@ -28,12 +28,12 @@ export function fold(text) {
     if (e.ev === "answer" && isOpen(r)) {
       // `more`: Alex asked for more instead of deciding, so the decision stays open.
       if (e.more) { r.status = "question"; r.questions.push({ text: e.answer, at: e.at, by: e.by ?? "Alex" }); }
-      else Object.assign(r, { status: "answered", answer: e.answer, answered_at: e.at, answered_by: e.by ?? "Alex" });
+      else Object.assign(r, { status: "answered", answer: e.answer, answered_at: e.at, answered_by: e.by ?? "Alex", relayed_by: e.relayed_by ?? null });
       r.delivery = null;
     } else if (e.ev === "reopen" && r.status === "answered") {
       // An answer that was a question after all: it moves to the questions, nothing is lost.
       r.questions.push({ text: r.answer, at: r.answered_at, by: r.answered_by });
-      Object.assign(r, { status: "question", answer: null, answered_at: null, answered_by: null, delivery: null });
+      Object.assign(r, { status: "question", answer: null, answered_at: null, answered_by: null, relayed_by: null, delivery: null });
     } else if (e.ev === "withdraw" && isOpen(r)) Object.assign(r, { status: "withdrawn", withdrawn_reason: e.reason ?? "", answered_at: e.at });
     else if (e.ev === "edit") { if (e.context) r.context = e.context; if (e.suggestion) r.suggestion = e.suggestion; }
     else if (e.ev === "delivery" && r.status === (e.of ?? "answered")) r.delivery = { to: e.to, name: e.name ?? null, ok: e.ok, error: e.error ?? null, fallback: e.fallback ?? null, at: e.at };
