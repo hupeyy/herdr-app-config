@@ -135,6 +135,12 @@ function approvalTip(pr, slots, sum, oneOk) {
   return `${sum.approved} of ${sum.needed} approvals (${rule})${who ? `. ${who}` : ""}${again}`;
 }
 
+// The cycle icon: a reviewer was asked again after reviewing (who, and what they said before, in the tooltip).
+function rereviewIcon(t, pr) {
+  const tip = `Review requested again from ${pr.askedAgain.map((a) => `${a.who} (${a.was === "CHANGES_REQUESTED" ? "asked for changes" : a.was.toLowerCase()} before), on ${day(a.at)}`).join("; ")}`;
+  return svg(TASK_ICON("refresh-cw")).size(13).flex_none().text_color(ink(t, "working", paper)).tooltip(tip);
+}
+
 // The rail shows the icon alone; the board (long) adds the word. Drafts keep the draft icon.
 const reviewBadge = (t, pr, long) => {
   if (pr.draft) {
@@ -150,6 +156,7 @@ const reviewBadge = (t, pr, long) => {
   const tip = approvalTip(pr, slots, sum, oneOk);
   return h_flex().id(`rv-${pr.url}`).flex_none().gap(5).items_center().text_color(ink(t, CENTER_TONE[sum.verdict], paper))
     .role("image").accessibility_label(tip).tooltip(tip)
+    .when(Boolean(pr.askedAgain?.length), (el) => el.child(rereviewIcon(t, pr)))
     .child(approvalRing(t, slots, sum, 16))
     .when(Boolean(long), (el) => el.child(div().text_size(11.5).child(sum.word)));
 };
