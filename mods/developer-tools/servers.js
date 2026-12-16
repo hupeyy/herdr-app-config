@@ -1,10 +1,8 @@
 // Local dev servers: what each one is, whether it is up, and how to start or stop it in the
 // herdr "servers" space. Start always types into a herdr terminal Alex can see; nothing runs hidden.
 import { exec, hc, home, spaces, panes, run, shared, setShared } from "herdr";
+import { NODE_MAJOR, pickVersion, nodeDirs, command } from "./toolchain.js";
 
-// .NET lives in ~/.dotnet (not on the login PATH); the Angular apps run on Node 24, not the default 26.
-const DOTNET = "PATH=$HOME/.dotnet:$PATH DOTNET_ROOT=$HOME/.dotnet";
-const NODE24 = "PATH=/opt/homebrew/opt/node@24/bin:$PATH";
 const SPACE = "servers";
 const SHELLS = new Set(["zsh", "bash", "sh", "fish", "-zsh", "-bash"]);
 
@@ -19,23 +17,23 @@ export const APPS = [
 // Invoicing web and Elevator default to ports taken by Portal (4202) and RP_25 (4200), so they run
 // on side ports (D-133), and the Invoicing API must allow the side origin through its CORS config.
 export const SERVERS = [
-  { id: "rp25-web", app: "rp25", name: "web", repo: "RP_25", port: 4200, env: [NODE24], cmd: "npm start" },
+  { id: "rp25-web", app: "rp25", name: "web", repo: "RP_25", port: 4200, node: true, cmd: "npm start" },
   { id: "rp25-api", app: "rp25", name: "API", repo: "RP_25_Backend", port: 5078, link: "/scalar",
-    env: [DOTNET, 'WorkOS__ApiKey="$(cat ~/.config/rp25/workos-api-key)"', "WorkOS__RequireSecureCookies=false"],
+    dotnet: true, env: ['WorkOS__ApiKey="$(cat ~/.config/rp25/workos-api-key)"', "WorkOS__RequireSecureCookies=false"],
     cmd: "dotnet run --project RP_25_Api --launch-profile http" },
-  { id: "portal-web", app: "portal", name: "web", repo: "ClientPortal", port: 4202, env: [NODE24], cmd: "npm run start:local" },
+  { id: "portal-web", app: "portal", name: "web", repo: "ClientPortal", port: 4202, node: true, cmd: "npm run start:local" },
   { id: "portal-api", app: "portal", name: "API", repo: "RP_25_Backend", sub: "microservices/client-portal", port: 5300,
-    health: "/health", link: "/scalar", env: [DOTNET], cmd: "dotnet run --project src/ClientPortal.Api --launch-profile http" },
-  { id: "invoicing-web", app: "invoicing", name: "web", repo: "RP_Client_Invoicing_Web", port: 4204, env: [NODE24],
+    health: "/health", link: "/scalar", dotnet: true, cmd: "dotnet run --project src/ClientPortal.Api --launch-profile http" },
+  { id: "invoicing-web", app: "invoicing", name: "web", repo: "RP_Client_Invoicing_Web", port: 4204, node: true,
     cmd: "npm start -- --port 4204" },
   { id: "invoicing-api", app: "invoicing", name: "API", repo: "RP_25_Backend", sub: "microservices/client-invoicing", port: 7210,
     health: "/health", link: "/swagger",
-    env: [DOTNET, "Cors__WebOrigins__0=http://localhost:4204", "Cors__WebOrigins__1=http://localhost:4202"],
+    dotnet: true, env: ["Cors__WebOrigins__0=http://localhost:4204", "Cors__WebOrigins__1=http://localhost:4202"],
     cmd: "dotnet run --project src/ClientInvoicing.Api" },
   { id: "m3-api", app: "m3", name: "API", repo: "RP_M3", sub: "microservices/m3-shared", port: 7220, health: "/health",
-    link: "/swagger", env: [DOTNET], cmd: "dotnet run --project M3Shared.Api" },
-  { id: "m3-web", app: "m3", name: "web", repo: "RP_M3_Web", port: 4203, env: [NODE24], cmd: "npm start" },
-  { id: "elevator-web", app: "elevator", name: "web", repo: "ElevatorFrontend", port: 4205, env: [NODE24],
+    link: "/swagger", dotnet: true, cmd: "dotnet run --project M3Shared.Api" },
+  { id: "m3-web", app: "m3", name: "web", repo: "RP_M3_Web", port: 4203, node: true, cmd: "npm start" },
+  { id: "elevator-web", app: "elevator", name: "web", repo: "ElevatorFrontend", port: 4205, node: true,
     cmd: "npm start -- --port 4205" },
   // ElevatorFrontend calls this API; no repo here owns it, so the panel only reports it.
   { id: "graphrag", app: "elevator", name: "graphrag API", port: 8004, statusOnly: true },
@@ -227,9 +225,47 @@ async function idle(terminal) {
   return !fg || SHELLS.has(fg.name);
 }
 
-const quote = (p) => `'${p.replace(/'/g, "'\\''")}'`;
-export const command = (s, folder) =>
-  `cd ${quote(folder)} && ${s.env?.length ? `env ${s.env.join(" ")} ` : ""}${s.cmd}`;
+// --- Toolchain: looked up per machine, kept once found ---------------------------------------
+
+const ok = async (cmd, args) => (await exec(cmd, args, { timeout: 5000 }).catch(() => null))?.code === 0;
+const out = async (cmd, args) => {
+  const r = await exec(cmd, args, { timeout: 5000 }).catch(() => null);
+  return r?.code === 0 ? r.stdout.trim() : null;
+};
+const versions = async (dir) => pickVersion((await out("ls", [dir]))?.split("\n") ?? []);
+
+async function findNode() {
+  if ((await out("node", ["-v"]))?.startsWith(`v${NODE_MAJOR}.`)) return "";
+  const dirs = nodeDirs({
+    home: home(),
+    brewPrefix: await out("brew", ["--prefix", `node@${NODE_MAJOR}`]),
+    nvm: await versions(`${home()}/.nvm/versions/node`),
+    fnm: await versions(`${home()}/.local/share/fnm/node-versions`),
+  });
+  for (const d of dirs) if (await ok("test", ["-x", `${d}/node`])) return d;
+  throw new Error(`Node ${NODE_MAJOR} not found: brew install node@${NODE_MAJOR}, or nvm install ${NODE_MAJOR}`);
+}
+
+async function findDotnet() {
+  const own = `${home()}/.dotnet`;
+  if (await ok("test", ["-x", `${own}/dotnet`])) return own;
+  if (await out("which", ["dotnet"])) return "";
+  throw new Error("dotnet not found: install the .NET SDK (dotnet-install.sh puts it in ~/.dotnet)");
+}
+
+const found = {};
+async function tools(s) {
+  if (s.node) found.node ??= await findNode();
+  if (s.dotnet) found.dotnet ??= await findDotnet();
+  return found;
+}
+
+// A fresh clone has no node_modules, and npm start then fails with "ng: command not found".
+async function installStep(s, folder) {
+  if (!s.node || (await ok("test", ["-d", `${folder}/node_modules`]))) return null;
+  return (await ok("test", ["-f", `${folder}/package-lock.json`])) ? "npm ci" : "npm install";
+}
+
 export const folderFor = (s, checkoutPath) => (s.sub ? `${checkoutPath}/${s.sub}` : checkoutPath);
 
 // Types the start command into the server's pane. Throws with a message for the row.
@@ -238,7 +274,7 @@ export async function start(s, checkoutPath, status) {
   const folder = folderFor(s, checkoutPath);
   const pane = await ensurePane(s, folder);
   if (!(await idle(pane.terminal))) throw new Error(`pane ${s.id} is busy; stop what runs there first`);
-  const r = await hc(["send", pane.terminal, command(s, folder)]);
+  const r = await hc(["send", pane.terminal, command(s, folder, await tools(s), await installStep(s, folder))]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
   return pane.terminal;
 }
