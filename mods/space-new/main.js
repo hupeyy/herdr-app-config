@@ -9,7 +9,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { NAMES, nameOf, dexNo, iconBox } from "./pokemon-names.js";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { spaces, focused, run, theme, home, appHome, props, closeOverlay, shared, setShared, pickFolder, knownAgents, readTextFile, exec } from "herdr";
+import { spaces, focused, run, theme, home, appHome, props, closeOverlay, shared, setShared, pickFolder, knownAgents, readTextFile, exec, window } from "herdr";
 
 // The same tile colors the Spaces list used, stored by name.
 // Fallbacks only: a mark takes the theme's own ansi color, so it follows the palette.
@@ -152,7 +152,8 @@ export default class WorkspaceDialog extends View {
   }
 
   async folderExists(folder) {
-    const probe = await exec("cmd", ["/d", "/c", "cd", "/d", folder]).catch(() => ({ code: 1 }));
+    const [cmd, args] = window()?.platform === "windows" ? ["cmd", ["/d", "/c", "cd", "/d", folder]] : ["test", ["-d", folder]];
+    const probe = await exec(cmd, args).catch(() => ({ code: 1 }));
     return probe.code === 0;
   }
 
