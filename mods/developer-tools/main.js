@@ -96,7 +96,7 @@ export default class DeveloperTools extends View {
     delete this.errors[s.id];
     cx.notify();
     cx.spawn(async (cx) => {
-      try { await fn(); } catch (e) { this.fail(s, String(e?.message ?? e)); delete this.starting[s.id]; }
+      try { await fn(cx); } catch (e) { this.fail(s, String(e?.message ?? e)); delete this.starting[s.id]; }
       delete this.busy[s.id];
       this.refresh(cx);
       cx.notify();
@@ -106,8 +106,8 @@ export default class DeveloperTools extends View {
   startOne(s, cx) {
     const path = this.checkoutOf(s);
     if (!path) return this.fail(s, "checkouts are still loading; try again");
-    this.act(s, cx, async () => {
-      await start(s, path, this.status[s.id]);
+    this.act(s, cx, async (cx) => {
+      await start(s, path, this.status[s.id], cx);
       this.starting[s.id] = Date.now() + (START_LIMIT[s.name] ?? 120000);
     });
   }
@@ -122,7 +122,7 @@ export default class DeveloperTools extends View {
         if (!path) { this.fail(s, "checkouts are still loading; try again"); continue; }
         this.busy[id] = true; delete this.errors[id]; cx.notify();
         try {
-          await start(s, path, this.status[id]);
+          await start(s, path, this.status[id], cx);
           this.starting[id] = Date.now() + (START_LIMIT[s.name] ?? 120000);
         } catch (e) { this.fail(s, String(e?.message ?? e)); }
         delete this.busy[id];
@@ -199,8 +199,8 @@ export default class DeveloperTools extends View {
           { tooltip: "Pick the checkout to start from", label: `Checkout for ${s.id}` })))
       .when(startable, (el) => el.child(this.button(`start-${s.id}`, "Start", (cx) => this.startOne(s, cx), { primary: true, label: `Start ${s.id}` })))
       .when(st.mine && !this.busy[s.id], (el) => el
-        .child(this.button(`restart-${s.id}`, "Restart", (cx) => this.act(s, cx, async () => {
-          await restart(s, this.checkoutOf(s));
+        .child(this.button(`restart-${s.id}`, "Restart", (cx) => this.act(s, cx, async (cx) => {
+          await restart(s, this.checkoutOf(s), cx);
           this.starting[s.id] = Date.now() + (START_LIMIT[s.name] ?? 120000);
         }), { label: `Restart ${s.id}` }))
         .child(this.button(`stop-${s.id}`, "Stop", (cx) => this.act(s, cx, () => stop(s)), { label: `Stop ${s.id}` })));

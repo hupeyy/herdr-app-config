@@ -1,10 +1,16 @@
 // Local dev servers: what each one is, whether it is up, and how to start or stop it in the
 // herdr "servers" space. Start always types into a herdr terminal Alex can see; nothing runs hidden.
+import os from "os";
+import * as fs from "fs/promises";
 import { exec, hc, home, spaces, panes, run, shared, setShared } from "herdr";
-import { NODE_MAJOR, pickVersion, nodeDirs, command } from "./toolchain.js";
+import { NODE_MAJOR, exe, pickVersion, fixedNodeDirs, versionRoots, dotnetDirs, command } from "./toolchain.js";
+import { shellKind, parseLsofListen, parseSs, parseNetstat, parseLsofCwd, parsePsParents, parseEtime, WIN_PROCS, parseWinProcs } from "./platform.js";
 
 const SPACE = "servers";
-const SHELLS = new Set(["zsh", "bash", "sh", "fish", "-zsh", "-bash"]);
+const OS = os.platform();
+const WIN = OS === "windows";
+const slash = (p) => p?.replace(/\\/g, "/") ?? null;
+const HOME = () => slash(home());
 
 export const APPS = [
   { id: "rp25", name: "Core app (RP_25)" },
@@ -19,7 +25,7 @@ export const APPS = [
 export const SERVERS = [
   { id: "rp25-web", app: "rp25", name: "web", repo: "RP_25", port: 4200, node: true, cmd: "npm start" },
   { id: "rp25-api", app: "rp25", name: "API", repo: "RP_25_Backend", port: 5078, link: "/scalar",
-    dotnet: true, env: ['WorkOS__ApiKey="$(cat ~/.config/rp25/workos-api-key)"', "WorkOS__RequireSecureCookies=false"],
+    dotnet: true, env: { WorkOS__ApiKey: { file: ".config/rp25/workos-api-key" }, WorkOS__RequireSecureCookies: "false" },
     cmd: "dotnet run --project RP_25_Api --launch-profile http" },
   { id: "portal-web", app: "portal", name: "web", repo: "ClientPortal", port: 4202, node: true, cmd: "npm run start:local" },
   { id: "portal-api", app: "portal", name: "API", repo: "RP_25_Backend", sub: "microservices/client-portal", port: 5300,
@@ -28,7 +34,7 @@ export const SERVERS = [
     cmd: "npm start -- --port 4204" },
   { id: "invoicing-api", app: "invoicing", name: "API", repo: "RP_25_Backend", sub: "microservices/client-invoicing", port: 7210,
     health: "/health", link: "/swagger",
-    dotnet: true, env: ["Cors__WebOrigins__0=http://localhost:4204", "Cors__WebOrigins__1=http://localhost:4202"],
+    dotnet: true, env: { Cors__WebOrigins__0: "http://localhost:4204", Cors__WebOrigins__1: "http://localhost:4202" },
     cmd: "dotnet run --project src/ClientInvoicing.Api" },
   { id: "m3-api", app: "m3", name: "API", repo: "RP_M3", sub: "microservices/m3-shared", port: 7220, health: "/health",
     link: "/swagger", dotnet: true, cmd: "dotnet run --project M3Shared.Api" },
@@ -40,16 +46,28 @@ export const SERVERS = [
 ];
 
 export const url = (s) => `http://localhost:${s.port}${s.link ?? ""}`;
-const pause = (ms) => exec("sleep", [String(ms / 1000)]);
-const dev = () => `${home()}/dev`;
+// Repos live in ~/dev; an older Windows setup kept them in ~/Desktop/dev.
+let devDir = null;
+const dev = () => devDir ?? `${HOME()}/dev`;
+async function findDev() {
+  for (const d of devDir ? [] : [`${HOME()}/dev`, `${HOME()}/Desktop/dev`]) {
+    if (await fs.readdir(d).then(() => true, () => false)) { devDir = d; break; }
+  }
+  return dev();
+}
 
-async function waitFor(get, ms, what) {
+const out = async (cmd, args, timeout = 5000) => {
+  const r = await exec(cmd, args, { timeout }).catch(() => null);
+  return r?.code === 0 ? r.stdout.trim() : null;
+};
+
+async function waitFor(get, ms, what, cx) {
   const end = Date.now() + ms;
   for (;;) {
     const v = get();
     if (v) return v;
     if (Date.now() > end) throw new Error(`${what} did not appear`);
-    await pause(150);
+    await cx.sleep(150);
   }
 }
 
@@ -59,49 +77,51 @@ async function waitFor(get, ms, what) {
 const owners = new Map();
 
 async function listeners() {
-  const r = await exec("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"], { timeout: 5000 }).catch(() => null);
-  const byPort = {};
-  let pid = null;
-  for (const line of (r?.stdout ?? "").split("\n")) {
-    if (line[0] === "p") pid = Number(line.slice(1));
-    else if (line[0] === "n") {
-      const m = /:(\d+)$/.exec(line);
-      if (m && !(m[1] in byPort)) byPort[m[1]] = pid;
-    }
+  if (WIN) return parseNetstat(await out("netstat", ["-ano"]));
+  if (OS === "linux") {
+    const ss = await out("ss", ["-Hltnp"]);
+    if (ss !== null) return parseSs(ss);
   }
-  return byPort;
+  return parseLsofListen(await out("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]));
 }
 
+// Windows has no cheap way to read another process's folder; probe() falls back to its terminal's.
 async function folders(pids) {
-  if (pids.length === 0) return {};
-  const r = await exec("lsof", ["-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")], { timeout: 5000 }).catch(() => null);
-  const out = {};
-  let pid = null;
-  for (const line of (r?.stdout ?? "").split("\n")) {
-    if (line[0] === "p") pid = Number(line.slice(1));
-    else if (line[0] === "n" && pid) out[pid] = line.slice(1);
+  if (pids.length === 0 || WIN) return {};
+  if (OS === "linux") {
+    const found = {};
+    for (const pid of pids) found[pid] = await out("readlink", [`/proc/${pid}/cwd`]);
+    return found;
   }
-  return out;
+  return parseLsofCwd(await out("lsof", ["-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")]));
 }
+
+// Windows: one Get-CimInstance call answers parents and uptimes for a whole probe.
+let winCache = null;
+function winProcs() {
+  if (!winCache || Date.now() - winCache.at > 2000) {
+    winCache = { at: Date.now(), procs: out("powershell", ["-NoProfile", "-NonInteractive", "-Command", WIN_PROCS], 15000).then(parseWinProcs) };
+  }
+  return winCache.procs;
+}
+
+const parents = async () => (WIN ? (await winProcs()).parent : parsePsParents(await out("ps", ["-A", "-o", "pid=,ppid="])));
 
 // Which herdr terminal a server runs in: walk the server's parent chain up to a terminal's
 // foreground program. Only shell terminals are asked; agents do not host servers.
 async function resolveOwners(pids) {
   const unknown = pids.filter((p) => !owners.has(p));
   if (unknown.length === 0) return;
-  const ps = await exec("ps", ["-A", "-o", "pid=,ppid="], { timeout: 5000 }).catch(() => null);
-  const parent = {};
-  for (const line of (ps?.stdout ?? "").split("\n")) {
-    const [a, b] = line.trim().split(/\s+/).map(Number);
-    if (a) parent[a] = b;
-  }
+  const parent = await parents();
   const ls = await hc(["ls", "--json"]).catch(() => null);
   const live = (JSON.parse(ls?.stdout || "{}").terminals ?? []).filter((t) => t.state === "live" && !t.agent);
   const fg = {};
   for (const t of live) {
     const g = await hc(["get", t.address, "--json"]).catch(() => null);
     const info = g?.stdout ? JSON.parse(g.stdout) : null;
-    if (info?.foreground?.pid) fg[info.foreground.pid] = { terminal: t.address, where: info.labels?.where ?? t.where ?? t.address };
+    if (info?.foreground?.pid) {
+      fg[info.foreground.pid] = { terminal: t.address, where: info.labels?.where ?? t.where ?? t.address, cwd: slash(info.foreground.cwd) };
+    }
   }
   for (const pid of unknown) {
     let p = pid, hit = null;
@@ -112,13 +132,14 @@ async function resolveOwners(pids) {
 
 function checkout(cwd) {
   if (!cwd) return null;
+  cwd = slash(cwd);
   const m = cwd.startsWith(`${dev()}/worktrees/`) ? cwd.slice(dev().length + 11).split("/") : null;
   return m && m[1] ? `worktree ${m[1]}` : "base";
 }
 
 // One timed request to the health path, or to the root when there is none. ms is null with no answer.
 async function ping(s) {
-  const r = await exec("curl", ["-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "-m", "2", `http://localhost:${s.port}${s.health ?? "/"}`], { timeout: 4000 }).catch(() => null);
+  const r = await exec("curl", ["-s", "-o", WIN ? "NUL" : "/dev/null", "-w", "%{http_code} %{time_total}", "-m", "2", `http://localhost:${s.port}${s.health ?? "/"}`], { timeout: 4000 }).catch(() => null);
   const [code, secs] = (r?.stdout ?? "").trim().split(" ");
   const answered = Boolean(code) && code !== "000";
   return { code, ms: answered ? Math.round(Number(secs) * 1000) : null };
@@ -126,29 +147,22 @@ async function ping(s) {
 
 const healthOf = (p) => (p.code === "200" ? "healthy" : `health ${p.ms !== null ? p.code : "no answer"}`);
 
-// Seconds each process has run, from ps etime ([[dd-]hh:]mm:ss).
+// Seconds each process has run.
 async function uptimes(pids) {
   if (!pids.length) return {};
-  const r = await exec("ps", ["-o", "pid=,etime=", "-p", pids.join(",")], { timeout: 4000 }).catch(() => null);
-  const out = {};
-  for (const line of (r?.stdout ?? "").trim().split("\n")) {
-    const [pid, etime] = line.trim().split(/\s+/);
-    if (!etime) continue;
-    const [days, rest] = etime.includes("-") ? etime.split("-") : ["0", etime];
-    const parts = rest.split(":").map(Number);
-    while (parts.length < 3) parts.unshift(0);
-    out[pid] = Number(days) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2];
-  }
-  return out;
+  if (WIN) return (await winProcs()).uptime;
+  return parseEtime(await out("ps", ["-o", "pid=,etime=", "-p", pids.join(",")], 4000));
 }
 
 // One snapshot for every server: { [id]: { up, pid, cwd, checkout, owner, health, ms, uptime, mine } }.
 export async function probe() {
+  await findDev();
   const byPort = await listeners();
   const pids = [...new Set(SERVERS.map((s) => byPort[s.port]).filter(Boolean))];
-  const cwd = await folders(pids);
+  const lsCwd = await folders(pids);
   for (const pid of [...owners.keys()]) if (!pids.includes(pid)) owners.delete(pid);
   await resolveOwners(pids);
+  const cwd = Object.fromEntries(pids.map((pid) => [pid, slash(lsCwd[pid]) ?? owners.get(pid)?.cwd ?? null]));
   // In parallel, so one slow server does not delay every row.
   const [pings, ages] = await Promise.all([
     Promise.all(SERVERS.map((s) => (byPort[s.port] ? ping(s) : null))),
@@ -176,6 +190,7 @@ export async function probe() {
 
 // Base checkout first, then the repo's worktrees.
 export async function worktrees(repo) {
+  await findDev();
   const r = await exec("git", ["-C", `${dev()}/${repo}`, "worktree", "list", "--porcelain"], { timeout: 5000 }).catch(() => null);
   const paths = (r?.stdout ?? "").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
   return paths.length ? paths : [`${dev()}/${repo}`];
@@ -193,64 +208,51 @@ export function ownPane(s) {
   return tab ? panes().find((p) => p.tab === tab.id && p.name === s.id && p.terminal) ?? null : null;
 }
 
-async function ensurePane(s, folder) {
+async function ensurePane(s, folder, cx) {
   let space = serversSpace();
   if (!space) {
     run("space.new", { name: SPACE, folder: dev(), tab: s.app, focus: false });
-    space = await waitFor(serversSpace, 8000, "The servers space");
+    space = await waitFor(serversSpace, 8000, "The servers space", cx);
     setShared("space.locked", { ...(shared("space.locked") ?? {}), [space.id]: true });
   }
   let tab = space.tabs.find((t) => t.name === s.app);
   if (!tab) {
     run("tab.new", { name: s.app, space: space.id, folder, focus: false });
-    tab = await waitFor(() => serversSpace()?.tabs.find((t) => t.name === s.app), 8000, `The ${s.app} tab`);
+    tab = await waitFor(() => serversSpace()?.tabs.find((t) => t.name === s.app), 8000, `The ${s.app} tab`, cx);
   }
   const inTab = () => panes().filter((p) => p.tab === tab.id && p.terminal);
-  await waitFor(() => inTab().length > 0, 8000, `A terminal in the ${s.app} tab`);
+  await waitFor(() => inTab().length > 0, 8000, `A terminal in the ${s.app} tab`, cx);
   if (!inTab().some((p) => p.name === s.id)) {
     let target = inTab().find((p) => !p.name);
     if (!target) {
       const before = new Set(inTab().map((p) => p.pane));
       run("pane.split", { direction: "right", pane: inTab()[0].pane });
-      target = await waitFor(() => inTab().find((p) => !before.has(p.pane)), 8000, `A new ${s.id} pane`);
+      target = await waitFor(() => inTab().find((p) => !before.has(p.pane)), 8000, `A new ${s.id} pane`, cx);
     }
     run("pane.rename", { pane: target.pane, name: s.id });
   }
-  return waitFor(() => inTab().find((p) => p.name === s.id), 8000, `The ${s.id} pane`);
-}
-
-async function idle(terminal) {
-  const g = await hc(["get", terminal, "--json"]).catch(() => null);
-  const fg = g?.stdout ? JSON.parse(g.stdout).foreground : null;
-  return !fg || SHELLS.has(fg.name);
+  return waitFor(() => inTab().find((p) => p.name === s.id), 8000, `The ${s.id} pane`, cx);
 }
 
 // --- Toolchain: looked up per machine, kept once found ---------------------------------------
 
-const ok = async (cmd, args) => (await exec(cmd, args, { timeout: 5000 }).catch(() => null))?.code === 0;
-const out = async (cmd, args) => {
-  const r = await exec(cmd, args, { timeout: 5000 }).catch(() => null);
-  return r?.code === 0 ? r.stdout.trim() : null;
-};
-const versions = async (dir) => pickVersion((await out("ls", [dir]))?.split("\n") ?? []);
+const isNode = async (bin) => (await out(bin, ["-v"]))?.startsWith(`v${NODE_MAJOR}.`) ?? false;
 
 async function findNode() {
-  if ((await out("node", ["-v"]))?.startsWith(`v${NODE_MAJOR}.`)) return "";
-  const dirs = nodeDirs({
-    home: home(),
-    brewPrefix: await out("brew", ["--prefix", `node@${NODE_MAJOR}`]),
-    nvm: await versions(`${home()}/.nvm/versions/node`),
-    fnm: await versions(`${home()}/.local/share/fnm/node-versions`),
-  });
-  for (const d of dirs) if (await ok("test", ["-x", `${d}/node`])) return d;
-  throw new Error(`Node ${NODE_MAJOR} not found: brew install node@${NODE_MAJOR}, or nvm install ${NODE_MAJOR}`);
+  if (await isNode("node")) return "";
+  const dirs = fixedNodeDirs(OS, WIN ? null : await out("brew", ["--prefix", `node@${NODE_MAJOR}`]));
+  for (const { root, bin } of versionRoots(OS, HOME())) {
+    const v = pickVersion(await fs.readdir(root).catch(() => []));
+    if (v) dirs.push(`${root}/${v}${bin}`);
+  }
+  for (const d of dirs) if (await isNode(`${d}/${exe(OS, "node")}`)) return d;
+  throw new Error(`Node ${NODE_MAJOR} not found: install it (Homebrew node@${NODE_MAJOR}, nvm or fnm)`);
 }
 
 async function findDotnet() {
-  const own = `${home()}/.dotnet`;
-  if (await ok("test", ["-x", `${own}/dotnet`])) return own;
-  if (await out("which", ["dotnet"])) return "";
-  throw new Error("dotnet not found: install the .NET SDK (dotnet-install.sh puts it in ~/.dotnet)");
+  for (const d of dotnetDirs(OS, HOME())) if (await out(`${d}/${exe(OS, "dotnet")}`, ["--version"])) return d;
+  if (await out("dotnet", ["--version"])) return "";
+  throw new Error("dotnet not found: install the .NET SDK");
 }
 
 const found = {};
@@ -262,19 +264,30 @@ async function tools(s) {
 
 // A fresh clone has no node_modules, and npm start then fails with "ng: command not found".
 async function installStep(s, folder) {
-  if (!s.node || (await ok("test", ["-d", `${folder}/node_modules`]))) return null;
-  return (await ok("test", ["-f", `${folder}/package-lock.json`])) ? "npm ci" : "npm install";
+  if (!s.node) return null;
+  const names = await fs.readdir(folder).catch(() => null);
+  if (!names || names.includes("node_modules")) return null;
+  return names.includes("package-lock.json") ? "npm ci" : "npm install";
+}
+
+// The shell waiting in the pane ("posix", "pwsh", "cmd"), or null while a program runs there.
+async function paneShell(terminal) {
+  const g = await hc(["get", terminal, "--json"]).catch(() => null);
+  const fg = g?.stdout ? JSON.parse(g.stdout).foreground : null;
+  return fg ? shellKind(fg.name) : WIN ? "pwsh" : "posix";
 }
 
 export const folderFor = (s, checkoutPath) => (s.sub ? `${checkoutPath}/${s.sub}` : checkoutPath);
 
 // Types the start command into the server's pane. Throws with a message for the row.
-export async function start(s, checkoutPath, status) {
+export async function start(s, checkoutPath, status, cx) {
   if (status?.up) throw new Error(`port ${s.port} is already taken by pid ${status.pid}`);
   const folder = folderFor(s, checkoutPath);
-  const pane = await ensurePane(s, folder);
-  if (!(await idle(pane.terminal))) throw new Error(`pane ${s.id} is busy; stop what runs there first`);
-  const r = await hc(["send", pane.terminal, command(s, folder, await tools(s), await installStep(s, folder))]);
+  const pane = await ensurePane(s, folder, cx);
+  const kind = await paneShell(pane.terminal);
+  if (!kind) throw new Error(`pane ${s.id} is busy; stop what runs there first`);
+  const line = command(kind, s, folder, { tools: await tools(s), install: await installStep(s, folder), home: HOME() });
+  const r = await hc(["send", pane.terminal, line]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
   return pane.terminal;
 }
@@ -286,20 +299,23 @@ export async function stop(s) {
 }
 
 // Stop, wait up to 20 s for the port to free, then start again in the same pane.
-export async function restart(s, checkoutPath) {
+export async function restart(s, checkoutPath, cx) {
   await stop(s);
   const end = Date.now() + 20000;
   while ((await listeners())[s.port]) {
     if (Date.now() > end) throw new Error(`port ${s.port} did not free after Stop`);
-    await pause(500);
+    await cx.sleep(500);
   }
   owners.clear();
-  return start(s, checkoutPath, null);
+  return start(s, checkoutPath, null, cx);
 }
 
 // --- Links ----------------------------------------------------------------------------------
 
 export async function openInChrome(s) {
-  const r = await exec("open", ["-a", "Google Chrome", url(s)]).catch(() => null);
-  if (!r || r.code !== 0) await exec("open", [url(s)]);
+  const u = url(s);
+  const tries = WIN ? [["cmd", ["/d", "/c", "start", "", "chrome", u]], ["cmd", ["/d", "/c", "start", "", u]]]
+    : OS === "linux" ? [["xdg-open", [u]]]
+      : [["open", ["-a", "Google Chrome", u]], ["open", [u]]];
+  for (const [cmd, args] of tries) if ((await exec(cmd, args).catch(() => null))?.code === 0) return;
 }

@@ -1,7 +1,9 @@
-// Where each machine keeps Node 24 and .NET, and the start command built from what was found.
-// No herdr import, so test/toolchain.test.mjs runs it with plain node.
+// Where each machine keeps Node 24 and .NET, and the start command for the shell in the server's pane.
+// No herdr import, so test/toolchain.test.mjs runs it with plain node. os is "macos" | "linux" | "windows".
 
 export const NODE_MAJOR = 24;
+
+export const exe = (os, name) => (os === "windows" ? `${name}.exe` : name);
 
 // Highest vMAJOR.x.y among version folder names (nvm, fnm), or null.
 export function pickVersion(names, major = NODE_MAJOR) {
@@ -11,30 +13,72 @@ export function pickVersion(names, major = NODE_MAJOR) {
   return hits[0]?.[0] ?? null;
 }
 
-// Node bin folders to try, most specific first.
-export function nodeDirs({ home, brewPrefix, nvm, fnm }) {
+// Node bin folders at fixed places, most specific first.
+export function fixedNodeDirs(os, brewPrefix) {
+  if (os === "windows") return ["C:/Program Files/nodejs"];
+  return [brewPrefix && `${brewPrefix}/bin`, `/opt/homebrew/opt/node@${NODE_MAJOR}/bin`, `/usr/local/opt/node@${NODE_MAJOR}/bin`]
+    .filter(Boolean);
+}
+
+// Version managers: a folder of vX.Y.Z folders, and where node sits inside one.
+export function versionRoots(os, home) {
+  if (os === "windows") {
+    return [
+      { root: `${home}/AppData/Roaming/nvm`, bin: "" },
+      { root: `${home}/AppData/Roaming/fnm/node-versions`, bin: "/installation" },
+    ];
+  }
   return [
-    brewPrefix && `${brewPrefix}/bin`,
-    `/opt/homebrew/opt/node@${NODE_MAJOR}/bin`,
-    `/usr/local/opt/node@${NODE_MAJOR}/bin`,
-    nvm && `${home}/.nvm/versions/node/${nvm}/bin`,
-    fnm && `${home}/.local/share/fnm/node-versions/${fnm}/installation/bin`,
-  ].filter(Boolean);
+    { root: `${home}/.nvm/versions/node`, bin: "/bin" },
+    { root: `${home}/.local/share/fnm/node-versions`, bin: "/installation/bin" },
+    { root: `${home}/Library/Application Support/fnm/node-versions`, bin: "/installation/bin" },
+  ];
 }
 
+export function dotnetDirs(os, home) {
+  return os === "windows" ? [`${home}/.dotnet`, `${home}/AppData/Local/Microsoft/dotnet`] : [`${home}/.dotnet`];
+}
+
+// s.env values: a string, or { file } (relative to home) whose text is the value.
 // tools.node / tools.dotnet: a folder to put first on PATH, or "" when PATH already has the right one.
-export function envFor(s, tools) {
-  const env = [];
-  if (s.node && tools.node) env.push(`PATH=${tools.node}:$PATH`);
-  if (s.dotnet && tools.dotnet) env.push(`PATH=${tools.dotnet}:$PATH`, `DOTNET_ROOT=${tools.dotnet}`);
-  return [...env, ...(s.env ?? [])];
+export function varsFor(s, tools, home) {
+  const vars = [];
+  if (s.node && tools.node) vars.push({ name: "PATH", prepend: tools.node });
+  if (s.dotnet && tools.dotnet) vars.push({ name: "PATH", prepend: tools.dotnet }, { name: "DOTNET_ROOT", value: tools.dotnet, path: true });
+  for (const [name, v] of Object.entries(s.env ?? {})) {
+    vars.push(typeof v === "string" ? { name, value: v } : { name, file: `${home}/${v.file}` });
+  }
+  return vars;
 }
 
-const quote = (p) => `'${p.replace(/'/g, "'\\''")}'`;
+const win = (p) => p.replace(/\//g, "\\");
+const sq = (p) => `'${p.replace(/'/g, "'\\''")}'`;
+const pq = (p) => `'${p.replace(/'/g, "''")}'`;
 
-// install: null, "npm ci" or "npm install", run before the server when node_modules is missing.
-export function command(s, folder, tools, install = null) {
-  const env = envFor(s, tools);
-  const run = (cmd) => (env.length ? `env ${env.join(" ")} ${cmd}` : cmd);
-  return [`cd ${quote(folder)}`, install && run(install), run(s.cmd)].filter(Boolean).join(" && ");
+function posix(folder, vars, steps) {
+  const set = vars.map((v) => (v.prepend ? `PATH=${sq(v.prepend)}:"$PATH"` : v.file ? `${v.name}="$(cat ${sq(v.file)})"` : `${v.name}=${sq(v.value)}`));
+  const run = (cmd) => (set.length ? `env ${set.join(" ")} ${cmd}` : cmd);
+  return [`cd ${sq(folder)}`, ...steps.map(run)].join(" && ");
+}
+
+// PowerShell binds a bare -- itself when npm is npm.ps1, so npm never sees it: quote it.
+function pwsh(folder, vars, steps) {
+  const set = vars.map((v) => (v.prepend ? `$env:PATH = ${pq(`${win(v.prepend)};`)} + $env:PATH`
+    : v.file ? `$env:${v.name} = (Get-Content -Raw -ErrorAction Stop -LiteralPath ${pq(win(v.file))}).Trim()`
+      : `$env:${v.name} = ${pq(v.path ? win(v.value) : v.value)}`));
+  const cmds = steps.map((c) => c.replace(/ -- /g, " '--' "));
+  const chain = cmds.reduceRight((rest, c) => (rest ? `${c}; if ($?) { ${rest} }` : c), "");
+  return [`Set-Location -ErrorAction Stop -LiteralPath ${pq(win(folder))}`, ...set, chain].join("; ");
+}
+
+function cmd(folder, vars, steps) {
+  const set = vars.map((v) => (v.prepend ? `set "PATH=${win(v.prepend)};%PATH%"` : v.file ? `set /p ${v.name}=<"${win(v.file)}"` : `set "${v.name}=${v.path ? win(v.value) : v.value}"`));
+  return [`cd /d "${win(folder)}"`, ...set, ...steps].join(" && ");
+}
+
+const BUILDERS = { posix, pwsh, cmd };
+
+// kind: "posix" | "pwsh" | "cmd". install: null, "npm ci" or "npm install", run before the server.
+export function command(kind, s, folder, { tools, install = null, home }) {
+  return BUILDERS[kind](folder, varsFor(s, tools, home), [install, s.cmd].filter(Boolean));
 }
