@@ -152,8 +152,12 @@ const GITHUB = "mods/file-icons/brand/github.svg";
 const JIRA_BLUE = "#2684FF";
 const LINEAR = "mods/tasks/icons/linear.svg";
 const LINEAR_INDIGO = "#5E6AD2";
-// The Tasks board's source switches (mods/tasks/integrations.js); an off source has no buttons here.
-const sourcesOn = () => ({ github: true, jira: false, linear: true, ...(shared("tasks.integrations") ?? {}) });
+// The Tasks board's source switches (mods/tasks/integrations.js): the workspace's own when it has
+// them, else the global ones. An off source has no buttons here.
+const sourcesOn = () => {
+  const root = (shared("roots") ?? []).find((r) => r.id === shared("root.active"));
+  return { github: true, jira: false, linear: true, ...((root?.integrations ? root.integrations : shared("tasks.integrations")) ?? {}) };
+};
 // The New dev workspace menu: a heading, one row per source that is on, and Custom.
 const newMenuHeight = () => 50 + 30 * (1 + Object.values(sourcesOn()).filter(Boolean).length);
 // Locked dev workspaces, set from the card menu (menu-spaces): no close, no moving tabs out.

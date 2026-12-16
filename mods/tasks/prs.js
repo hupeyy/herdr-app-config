@@ -5,7 +5,9 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { shared, setShared } from "herdr";
-import { ALL_PRS, GH_ORG, POLL_MS, fetchAllPrs } from "./data.js";
+import { ALL_PRS, POLL_MS, fetchAllPrs } from "./data.js";
+import { ghOwner, rootId } from "./integrations.js";
+import { keyFor } from "./workspace.js";
 
 const PREFS = "tasks.prs";
 const GROUPS = [["repo", "Repo"], ["involve", "Involvement"], ["none", "None"]];
@@ -15,15 +17,18 @@ const STATES = [["ready", "Ready"], ["draft", "Draft"]];
 const CI = [["SUCCESS", "Passing"], ["FAILURE", "Failing"], ["PENDING", "Running"], ["", "No checks"]];
 const REVIEWS = [["APPROVED", "Approved"], ["CHANGES_REQUESTED", "Changes requested"], ["REREQUESTED", "Re-requested"], ["REVIEW_REQUIRED", "In review"]];
 
+// Kept per workspace: its owner defaults to the workspace's GitHub owner.
 export function prPrefs() {
-  const p = shared(PREFS) ?? {};
+  const id = rootId();
+  // The dev workspace keeps the choices it made before prefs were per workspace.
+  const p = shared(keyFor(PREFS, id)) ?? (!id || id === "r-dev" ? shared(PREFS) : null) ?? {};
   return {
-    owner: p.owner ?? GH_ORG, group: p.group ?? "repo", repos: p.repos ?? [], involve: p.involve ?? [],
+    owner: p.owner ?? ghOwner(), group: p.group ?? "repo", repos: p.repos ?? [], involve: p.involve ?? [],
     authors: p.authors ?? [], states: p.states ?? [], ci: p.ci ?? [], reviews: p.reviews ?? [],
   };
 }
 export function setPrPrefs(change) {
-  setShared(PREFS, { ...prPrefs(), ...change });
+  setShared(keyFor(PREFS, rootId()), { ...prPrefs(), ...change });
 }
 const toggle = (list, item) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 

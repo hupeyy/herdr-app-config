@@ -2,7 +2,8 @@
 // Each source runs only while its integration is on (integrations.js).
 
 import { exec, home, readTextFile, shared, setShared, notify } from "herdr";
-import { integrations } from "./integrations.js";
+import { currentRoot, ghOwner, integrations, rootId } from "./integrations.js";
+import { DEFAULT_OWNER, keyFor } from "./workspace.js";
 import { httpError } from "./http.js";
 import { fetchLinear, pruneLinearMoves, withLinearMoves } from "./linear-data.js";
 
@@ -11,11 +12,13 @@ export const POLL_MS = 120000;
 export const STALE_MS = POLL_MS * 3;
 export const RECHECK_MS = 20000;
 const RECHECKS = 3;
+// Each workspace keeps its own snapshot (KEY@<root id>). KEY itself mirrors the workspace on screen,
+// for the mods that read it (reader, space-panel, resources).
 const KEY = "tasks.snapshot";
+const LEGACY_ROOT = "r-dev";
 const BUSY = "tasks.fetching";
 const MOVES = "tasks.moves";
 export const PR_CHANGED = "tasks.prChanged"; // { url, at } after a PR action, so an open PR page reloads
-export const GH_ORG = "ripplepoint"; // the default owner of the board's All PRs tab
 export const ALL_PRS = "tasks.allPrs"; // { owner, at, prs, total, owners, me } for the All PRs tab
 // RIPPLE's Jira board: its columns, plus its active sprints and backlog for everyone's tickets.
 const BOARD_ID = 21;
@@ -60,7 +63,26 @@ query($q: String!, $after: String) {
 }
 ${PR_FIELDS}`;
 
-export const snapshot = () => shared(KEY) ?? null;
+export const snapshot = (root = rootId()) => shared(keyFor(KEY, root)) ?? null;
+
+let mirrored; // the root whose snapshot KEY holds now (module state: one answer for every copy)
+function saveSnapshot(root, snap) {
+  setShared(keyFor(KEY, root), snap);
+  if (root === rootId()) { setShared(KEY, snap); mirrored = root; }
+}
+
+// Points KEY at the workspace on screen after a switch. The dev workspace's first run adopts the
+// snapshot it had before workspaces kept their own, so it does not start empty.
+export function showRoot(root = rootId()) {
+  if (mirrored === root) return false;
+  if (root === LEGACY_ROOT && !snapshot(root)) {
+    const legacy = shared(KEY);
+    if (legacy && !legacy.root) setShared(keyFor(KEY, root), { ...legacy, root });
+  }
+  mirrored = root;
+  setShared(KEY, snapshot(root));
+  return true;
+}
 export const ticketOf = (text) => text?.match(TICKET_KEY)?.[1]?.toUpperCase() ?? null;
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -357,8 +379,9 @@ export async function graphql(query, variables) {
   return result.data;
 }
 
-async function fetchPrs() {
-  const scope = `is:pr is:open archived:false org:${GH_ORG}`;
+async function fetchPrs(owner) {
+  // org: also finds a user's own repos (GitHub search treats both the same).
+  const scope = `is:pr is:open archived:false org:${owner}`;
   const data = await graphql(PR_QUERY, {
     mine: `${scope} author:@me sort:updated-desc`,
     review: `${scope} review-requested:@me sort:updated-desc`,
@@ -391,16 +414,21 @@ const sourcesOf = (on) => ["github", "jira", "linear"].filter((x) => on[x]).join
 // A source that fails keeps its last good rows, so a Jira blip does not empty the board. A source
 // switched off is not fetched and keeps its last rows too (other mods look up ticket titles in them).
 export async function refresh({ force = false } = {}) {
+  // The workspace on screen when the fetch starts owns its result, even after a switch.
+  const root = currentRoot();
+  const id = root?.id ?? null;
+  const busy = keyFor(BUSY, id);
   const now = Date.now();
-  const last = snapshot();
-  const on = integrations();
+  const last = snapshot(id);
+  const on = integrations(root);
+  const owner = ghOwner(root);
   const sources = sourcesOf(on);
-  const fresh = last && !last.errors.length && last.sources === sources && now - last.at < POLL_MS - 5000;
+  const fresh = last && !last.errors.length && last.sources === sources && (last.owner ?? DEFAULT_OWNER) === owner && now - last.at < POLL_MS - 5000;
   // A PR GitHub has not checked for conflicts yet (UNKNOWN) gets a few sooner GitHub-only refetches.
   const recheckDue = fresh && on.github && last.recheck > 0 && now - (last.prAt ?? last.at) >= RECHECK_MS - 2000;
   if (!force && fresh && !recheckDue) return;
-  if (now - (shared(BUSY) ?? 0) < 60000) return;
-  setShared(BUSY, now);
+  if (now - (shared(busy) ?? 0) < 60000) return;
+  setShared(busy, now);
   const full = force || !fresh;
   const withJira = full && on.jira;
   const withLinear = full && on.linear;
@@ -408,12 +436,14 @@ export async function refresh({ force = false } = {}) {
   const [jiraData, linearData, prs] = await Promise.all([
     withJira ? fetchJira().catch((e) => { errors.push(`Jira: ${e.message ?? e}`); return null; }) : null,
     withLinear ? fetchLinear().catch((e) => { errors.push(`Linear: ${e.message ?? e}`); return null; }) : null,
-    on.github ? fetchPrs().catch((e) => { errors.push(`GitHub: ${e.message ?? e}`); return null; }) : null,
+    on.github ? fetchPrs(owner).catch((e) => { errors.push(`GitHub: ${e.message ?? e}`); return null; }) : null,
   ]);
   const unknown = prs && [...prs.mine, ...prs.review, ...prs.reviewed].some((p) => p.mergeable === "UNKNOWN");
   const kept = (list) => (list ? keepMergeable(list, last?.mine ?? [], last?.review ?? [], last?.reviewed ?? []) : null);
   const ok = !errors.length;
-  setShared(KEY, {
+  saveSnapshot(id, {
+    root: id,
+    owner,
     at: full && ok ? Date.now() : last?.at ?? Date.now(),
     sources: full && ok ? sources : last?.sources ?? "",
     prAt: prs ? Date.now() : last?.prAt ?? null,
@@ -431,11 +461,11 @@ export async function refresh({ force = false } = {}) {
     recheck: !unknown ? 0 : full ? RECHECKS : Math.max(0, (last?.recheck ?? 1) - 1),
     errors,
   });
-  setShared(BUSY, 0);
+  setShared(busy, 0);
   if (jiraData) pruneMoves(now);
   if (linearData?.issues) pruneLinearMoves(now);
   // A switch flipped during the fetch (its own refresh was skipped as busy): fetch the new set now.
-  if (sourcesOf(integrations()) !== sources) await refresh({ force: true });
+  if (rootId() === id && sourcesOf(integrations()) !== sources) await refresh({ force: true });
 }
 
 // The PR actions in the rail's dropdown, through gh. Merge uses a merge commit, as the team does.
@@ -454,7 +484,7 @@ export async function prAction(url, kind) {
   if (snap) {
     const gone = kind === "merge" || kind === "close";
     const patch = (list) => (gone ? list.filter((p) => p.url !== url) : list.map((p) => (p.url === url ? { ...p, draft: kind === "draft" } : p)));
-    setShared(KEY, { ...snap, mine: patch(snap.mine), review: patch(snap.review), reviewed: patch(snap.reviewed) });
+    saveSnapshot(rootId(), { ...snap, mine: patch(snap.mine), review: patch(snap.review), reviewed: patch(snap.reviewed) });
   }
   setShared(PR_CHANGED, { url, at: Date.now() });
   refresh({ force: true }).catch(() => {});

@@ -20,7 +20,7 @@ const OPEN = "tasks.open";
 const tabId = (x) => (x.kind === "ticket" ? `t:${x.key}` : x.kind === "linear" ? `l:${x.key}` : `p:${x.url}`);
 const BOARD_LEASE_MS = 40000;
 const boardOpen = () => Date.now() - (shared(BOARD)?.at ?? 0) < BOARD_LEASE_MS;
-import { POLL_MS, RECHECK_MS, STALE_MS, snapshot, refresh, forBranch, withMoves, moveTicket, prAction } from "./data.js";
+import { POLL_MS, RECHECK_MS, STALE_MS, snapshot, refresh, forBranch, withMoves, moveTicket, prAction, showRoot } from "./data.js";
 import { ticketDrawer, prPage, labelChips } from "./detail.js";
 import { toolbar, jiraBody } from "./jira.js";
 import { ink, onFill } from "./colors.js";
@@ -263,6 +263,7 @@ export default class Tasks extends View {
       if (!this.rail || props()?.rail === "linear") await downloadImages(linearAvatars(snapshot()), () => cx.notify());
     });
     this.reload = (cx) => tick(cx, true);
+    this.poll = (cx) => tick(cx, false);
     // Each copy polls; refresh() skips the call when another copy fetched within the poll.
     cx.timer.every(POLL_MS, (cx) => tick(cx, false));
     cx.timer.every(RECHECK_MS, (cx) => { if (snapshot()?.recheck) tick(cx, false); });
@@ -967,6 +968,8 @@ export default class Tasks extends View {
   render(cx) {
     const t = theme();
     if (this.prMenu) return this.renderPrMenu(t);
+    // A workspace switch shows that workspace's snapshot, and fetches it when it has none yet.
+    if (showRoot()) this.poll?.(cx);
     const snap = snapshot();
     const request = this.rail ? null : shared(REQUEST);
     if (request && request.at > this.seenRequest) {
