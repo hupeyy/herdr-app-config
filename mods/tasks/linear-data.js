@@ -107,6 +107,7 @@ fragment issue on Issue {
   project { name }
   parent { identifier title }
   assignee { id name displayName }
+  creator { id }
   labels(first: 10) { nodes { name } }
 }`;
 
@@ -160,6 +161,8 @@ function toIssue(n, me) {
     parent: n.parent ? { key: n.parent.identifier, summary: n.parent.title } : null,
     assignee: n.assignee?.displayName || n.assignee?.name || "Unassigned",
     mine: Boolean(me) && n.assignee?.id === me,
+    // A ticket I filed waits in Triage with no assignee; my rail still lists it.
+    filedByMe: Boolean(me) && !n.assignee && n.state?.type === "triage" && n.creator?.id === me,
     labels: (n.labels?.nodes ?? []).map((l) => l.name),
     branch: n.branchName ?? "",
     updated: n.updatedAt,

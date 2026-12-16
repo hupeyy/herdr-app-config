@@ -649,7 +649,7 @@ export default class Tasks extends View {
     const here = forBranch(snap, currentBranch());
     this.linearAll ??= localStorage.getItem("linear.all") === "1";
     const all = this.linearAll;
-    const issues = linearIssues(snap).filter((x) => (all || x.mine) && x.key !== here.issue?.key);
+    const issues = linearIssues(snap).filter((x) => (all || x.mine || x.filedByMe) && x.key !== here.issue?.key);
     const columns = [...(snap?.linear?.columns ?? []), { name: "Other", stateIds: [] }];
     const columnOf = (x) => columns.find((c) => c.stateIds.includes(x.statusId)) ?? columns[columns.length - 1];
     const groups = columns.map((c) => ({ c, items: issues.filter((x) => columnOf(x) === c) })).filter((g) => g.items.length);
@@ -666,7 +666,8 @@ export default class Tasks extends View {
     const issueRow = (prefix, withStatus) => (x) => this.row(t, `${prefix}-${x.key}`, { kind: "linear", key: x.key, url: x.url }, [
       div().flex_none().text_color(t.dim).child(x.key),
       div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(x.project ? `${x.summary}\nProject: ${x.project}` : x.summary).child(x.summary),
-      ...(all && !x.mine ? [div().flex_none().max_w(80).truncate().text_size(11).text_color(t.muted).child(x.assignee)] : []),
+      ...(x.filedByMe ? [div().flex_none().text_size(11).text_color(t.muted).child("Filed by you")]
+        : all && !x.mine ? [div().flex_none().max_w(80).truncate().text_size(11).text_color(t.muted).child(x.assignee)] : []),
       ...(withStatus ? [pill(t, x.status, CATEGORY[x.category])] : []),
       ...(x.scope === "none" ? [div().flex_none().text_size(11).text_color(t.dim).child("No cycle")] : []),
     ]);
