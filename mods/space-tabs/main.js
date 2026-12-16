@@ -23,13 +23,14 @@ const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const PENDING_MS = 30000;
 // The "jira" and "github" icon choices are brand marks (Simple Icons, CC0), not workspace-chrome icons.
 const BRAND = { jira: "mods/file-icons/brand/jira.svg", github: "mods/file-icons/brand/github.svg" };
-const norm = (path) => (path ?? "").replace(/[\\/]+$/, "").toLowerCase();
+// Both separators compare equal, so Windows and macOS folders match the same way.
+const norm = (path) => (path ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 
 function roots() {
   const list = shared("roots");
   if (Array.isArray(list) && list.length) return list;
   // First run: one root for the dev folder, which every existing space joins.
-  const seed = [{ id: "r-dev", name: "dev", folder: `${home()}\\Desktop\\dev`, color: "ansi6", icon: null }];
+  const seed = [{ id: "r-dev", name: "dev", folder: home(), color: "ansi6", icon: null }];
   setShared("roots", seed);
   return seed;
 }
@@ -45,7 +46,7 @@ function assign(list) {
     if (ids.has(explicit[s.id])) { next[s.id] = explicit[s.id]; continue; }
     const folders = [s.folder, ...all.filter((p) => s.tabs.some((x) => x.id === p.tab)).map((p) => p.cwd)].map(norm).filter(Boolean);
     const match = list
-      .filter((r) => folders.some((f) => f === norm(r.folder) || f.startsWith(`${norm(r.folder)}\\`)))
+      .filter((r) => folders.some((f) => f === norm(r.folder) || f.startsWith(`${norm(r.folder)}/`)))
       .sort((a, b) => b.folder.length - a.folder.length)[0];
     next[s.id] = (match ?? list[0]).id;
   }

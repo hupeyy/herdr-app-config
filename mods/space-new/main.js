@@ -67,8 +67,8 @@ export default class WorkspaceDialog extends View {
     this.space = p.edit ? spaces().find((s) => s.id === p.edit) ?? null : null;
     this.handle = cx.focus_handle();
 
-    const startFolder = this.mode === "newDev" ? this.root?.folder : this.mode === "editRoot" ? this.root?.folder : focused()?.cwd ?? `${home()}\\Desktop\\dev`;
-    this.folder = InputState.new({ value: startFolder ?? "", placeholder: "C:\\path\\to\\folder" });
+    const startFolder = this.mode === "newDev" ? this.root?.folder : this.mode === "editRoot" ? this.root?.folder : focused()?.cwd ?? roots()[0]?.folder ?? home();
+    this.folder = InputState.new({ value: startFolder ?? "", placeholder: window()?.platform === "windows" ? "C:\\path\\to\\folder" : "/path/to/folder" });
     this.name = InputState.new({ placeholder: this.mode === "newDev" ? "Name it (a ticket key, a task…)" : "Leave empty to name it after the folder" });
     this.task = TextareaState.new({ placeholder: "Optional first message for the agent", rows: 3 });
     for (const input of [this.folder, this.name]) {
@@ -111,7 +111,7 @@ export default class WorkspaceDialog extends View {
       try {
         const view = JSON.parse((await readTextFile(`${appHome()}/view.json`)) ?? "{}");
         const fromView = (view.recent ?? []).map((r) => r.folder).filter(Boolean);
-        this.recent = [...new Set([...(this.root ? [this.root.folder] : []), ...fromView, ...roots().map((r) => r.folder), `${home()}\\Desktop\\dev`])].slice(0, 8);
+        this.recent = [...new Set([...(this.root ? [this.root.folder] : []), ...fromView, ...roots().map((r) => r.folder), home()])].slice(0, 8);
       } catch {}
       cx.notify();
     });
