@@ -1,36 +1,15 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, terminals, run, openOverlay, theme, window, shared, setShared, layout, settings, knownAgents, exec, home, appHome, watchFolder, checking, readTextFile } from "herdr";
+import { openDecisions, waitingReviews, countBy, countFor, rootOf } from "./scope.js";
 
-// Open decisions in the hx decide event log. A mod cannot import another mod's files, so this
-// repeats the one rule of mods/decisions/store.js it needs: added, and not answered or withdrawn
-// (an answer that asks for more leaves it open).
-function openDecisions(text) {
-  const open = new Set();
-  for (const line of String(text ?? "").split("\n")) {
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    if (e.ev === "add" || e.ev === "reopen") open.add(e.id);
-    else if ((e.ev === "answer" && !e.more) || e.ev === "withdraw") open.delete(e.id);
-  }
-  return open.size;
-}
-
-// Items waiting in a review queue (hx review, hx proof): the pending rule of
-// mods/developer-tools/review-store.js, repeated for the same reason.
-function waitingReviews(text) {
-  const status = new Map();
-  for (const line of String(text ?? "").split("\n")) {
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    const was = status.get(e.id);
-    if (e.ev === "add") status.set(e.id, "pending");
-    else if ((e.ev === "approve" || e.ev === "reject") && was === "pending") status.set(e.id, "answered");
-    else if (e.ev === "withdraw" && was === "pending") status.set(e.id, "withdrawn");
-    else if (e.ev === "undo" && was === "answered") status.set(e.id, "pending");
-  }
-  return [...status.values()].filter((s) => s === "pending").length;
-}
+// Counts of what waits on Alex are kept per workspace (scope.js); the buttons show the one on screen.
+// The Tasks mod's integration switches (mods/tasks/integrations.js keeps the same defaults): the
+// workspace's own when it has them, else the global ones.
+const sources = () => {
+  const root = (shared("roots") ?? []).find((r) => r.id === shared("root.active"));
+  return { github: true, jira: false, linear: true, ...((root?.integrations ? root.integrations : shared("tasks.integrations")) ?? {}) };
+};
 const REVIEW_QUEUES = [["reviews", "reviews/reviews.jsonl"], ["proofs", "proofs/proofs.jsonl"]];
 const REVIEW_NAMES = { reviews: ["PR review", "PR reviews"], proofs: ["proof", "proofs"], tickets: ["ticket draft", "ticket drafts"] };
 
@@ -41,7 +20,7 @@ async function waitingTickets() {
     .then((r) => { if (r.code !== 0) throw new Error(r.stderr.trim() || `hx ticket ${args[0]} failed`); return JSON.parse(r.stdout); });
   const [drafts, due] = await Promise.all([hx(["list"]), hx(["due"])]);
   const byId = new Map(drafts.map((r) => [r.id, r]));
-  const item = (r, due) => ({ id: r.id, title: r.title, asker: r.asker?.name ?? null, at: r.created_at ?? null, due });
+  const item = (r, due) => ({ id: r.id, title: r.title, asker: r.asker?.name ?? null, root: rootOf(r.asker), at: r.created_at ?? null, due });
   return [...drafts.filter((r) => r.status === "pending" && !r.trigger).map((r) => item(r, null)),
     ...due.map((d) => item({ ...byId.get(d.id), id: d.id, title: d.title }, d.due))]
     .sort((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2)));
@@ -93,7 +72,7 @@ export default class Tabs extends View {
       await exec("node", ["-e", "require('fs').mkdirSync(process.argv[1],{recursive:true})", dir]).catch(() => null);
       for (;;) {
         const text = await readTextFile(`${dir}/decisions.jsonl`).catch(() => null);
-        setShared("decisions.open", openDecisions(text));
+        setShared("decisions.openByRoot", openDecisions(text));
         if ((await watchFolder(dir).catch(() => null)) === null) return;
       }
     });
@@ -102,7 +81,7 @@ export default class Tabs extends View {
       const path = `${home()}/.claude/${file}`, dir = path.replace(/\/[^/]*$/, "");
       for (;;) {
         const text = await readTextFile(path).catch(() => null);
-        setShared("review.open", { ...(shared("review.open") ?? {}), [key]: waitingReviews(text) });
+        setShared("review.openByRoot", { ...(shared("review.openByRoot") ?? {}), [key]: waitingReviews(text) });
         if ((await watchFolder(dir).catch(() => null)) === null) return;
       }
     });
@@ -118,7 +97,7 @@ export default class Tabs extends View {
             try {
               const items = await waitingTickets();
               setShared("review.tickets", items);
-              setShared("review.open", { ...(shared("review.open") ?? {}), tickets: items.length });
+              setShared("review.openByRoot", { ...(shared("review.openByRoot") ?? {}), tickets: countBy(items.map((i) => i.root)) });
             } catch (e) { console.log(`review tickets: ${e}`); }
           } while (this.ticketsAgain);
           this.ticketsBusy = false;
@@ -136,7 +115,11 @@ export default class Tabs extends View {
 
   render() {
     const t = theme();
-    const byKind = shared("review.open") ?? {};
+    const ws = shared("root.active");
+    const on = sources();
+    const byRoot = shared("review.openByRoot") ?? {};
+    const byKind = Object.fromEntries(Object.keys(REVIEW_NAMES).map((k) => [k, countFor(byRoot[k], ws)]));
+    const decisionsOpen = countFor(shared("decisions.openByRoot"), ws);
     const sum = Object.values(byKind).reduce((a, n) => a + (Number(n) || 0), 0);
     const split = Object.entries(REVIEW_NAMES).map(([k, [one, many]]) => `${byKind[k] ?? 0} ${(byKind[k] ?? 0) === 1 ? one : many}`).join(", ");
     const space = spaces().find(p => p.active);
@@ -193,14 +176,14 @@ export default class Tabs extends View {
       })))
       .child(div().flex_1())
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .child(panelButton("jira", "Jira", "mods/file-icons/brand/jira.svg", JIRA_BLUE))
-      .child(panelButton("github", "GitHub", "mods/file-icons/brand/github.svg"))
+      .when(on.jira, el => el.child(panelButton("jira", "Jira", "mods/file-icons/brand/jira.svg", JIRA_BLUE)))
+      .when(on.github, el => el.child(panelButton("github", "GitHub", "mods/file-icons/brand/github.svg")))
       .child(panelButton("learn", "Learn", "mods/learn/learn.svg")
         .when((shared("learn.open") ?? 0) > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded(8)
           .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(shared("learn.open"))))))
       .child(panelButton("decisions", "Decisions", "mods/decisions/decisions.svg")
-        .when((shared("decisions.open") ?? 0) > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded(8)
-          .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(shared("decisions.open"))))))
+        .when(decisionsOpen > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded(8)
+          .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(decisionsOpen)))))
       .child(panelButton("review", "Review", "mods/review/review.svg").tooltip(`Waiting on you: ${split}`)
         .when(sum > 0, (el) => el.child(div().px(5).h(16).flex().items_center().rounded(8)
           .bg(t.accent).text_color(t.accent_foreground).text_size(10.5).child(String(sum)))));

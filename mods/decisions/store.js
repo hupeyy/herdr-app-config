@@ -50,6 +50,16 @@ export function fold(text) {
 export const nextId = (records) => `D-${records.reduce((max, r) => Math.max(max, idNumber(r.id)), 0) + 1}`;
 
 // Waiting for Alex: not decided yet, or Alex asked for more first ("question").
+// Each decision belongs to its asker's workspace (root); ones recorded before that belong to dev.
+export const LEGACY_ROOT = "r-dev";
+export const rootOf = (r) => r.asker?.root ?? LEGACY_ROOT;
+export const inRoot = (records, rootId) => records.filter((r) => rootOf(r) === (rootId ?? LEGACY_ROOT));
+export function openByRoot(records) {
+  const out = {};
+  for (const r of records) if (isOpen(r)) out[rootOf(r)] = (out[rootOf(r)] ?? 0) + 1;
+  return out;
+}
+
 export const isOpen = (r) => r.status === "open" || r.status === "question";
 
 // An answer or question that never reached its owner still needs someone, so it counts as waiting.

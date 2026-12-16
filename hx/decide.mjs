@@ -274,7 +274,9 @@ function askerOf(hx, opt) {
   if (!opt.asker && !own) return { name: "unknown", terminal: null, space: null };
   const st = hx.state();
   const address = opt.asker ? hx.findAgent(st, opt.asker).address : own;
-  return { name: hx.displayName(st, address), terminal: address, space: hx.where(st, address).space?.name ?? null };
+  const space = hx.where(st, address).space;
+  // The workspace (root) the asker works in: panels show only their own workspace's items.
+  return { name: hx.displayName(st, address), terminal: address, space: space?.name ?? null, root: space?.root?.id ?? null };
 }
 
 export function decide(argv, hx) {

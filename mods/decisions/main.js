@@ -4,7 +4,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, home, appHome, theme, watchFolder, readTextFile, shared, setShared, checking, props, run, settings } from "herdr";
-import { fold, groups, isOpen, undelivered } from "./store.js";
+import { fold, groups, inRoot, isOpen, openByRoot, undelivered } from "./store.js";
 import { jiraKey, fetchTicket, JIRA_TTL, LINEAR_KEY, linearUrl } from "./jira.js";
 
 // The PRs and tickets a decision names (its ticket, its text): chips that open them in Tasks.
@@ -42,7 +42,7 @@ export default class Decisions extends View {
   init(_props, cx) {
     // props.store: another store file (tests). The default is the one `hx decide` writes.
     this.store = props()?.store ?? `${home()}/.claude/decisions/decisions.jsonl`;
-    this.records = [];
+    this.all = []; // every workspace's; this.records is the one on screen
     this.filter = "open";
     this.typing = null; // id of the row whose free-text box is open
     this.busy = null;   // id of the row whose answer is being sent
@@ -53,7 +53,7 @@ export default class Decisions extends View {
     try { this.jira = JSON.parse(localStorage.getItem("jira") ?? "{}"); } catch {}
     this.text.on("submit", (_e, cx) => { if (this.typing) this.answer(this.typing, this.text.value(), cx); });
     if (checking()) {
-      this.records = fold(SAMPLE); this.typing = "D-1";
+      this.all = fold(SAMPLE); this.typing = "D-1";
       this.jira = { "RIPPLE-1": { summary: "Sample ticket", status: "In Progress", category: "indeterminate", url: "https://example.invalid/browse/RIPPLE-1", at: Date.now() } };
       return;
     }
@@ -72,10 +72,13 @@ export default class Decisions extends View {
     });
   }
 
+  // The decisions of the workspace on screen: an agent's decision pertains only to its workspace.
+  get records() { return inRoot(this.all, shared("root.active")); }
+
   async load() {
     try {
-      this.records = fold(await readTextFile(this.store) ?? "");
-      if (!props()?.store) setShared("decisions.open", this.records.filter(isOpen).length);
+      this.all = fold(await readTextFile(this.store) ?? "");
+      if (!props()?.store) setShared("decisions.openByRoot", openByRoot(this.all));
     } catch (e) { this.error = String(e); }
   }
 
@@ -292,10 +295,12 @@ export default class Decisions extends View {
     const open = this.records.filter(isOpen).length;
     const count = (key) => this.records.filter((r) => key === "all" || r.status === key || (key === "open" && isOpen(r))).length;
     const shown = groups(this.shown());
+    const ws = (shared("roots") ?? []).find((r) => r.id === shared("root.active"))?.name;
     return v_flex().id("decisions-root").size_full().min_h(0).bg(t.chrome)
       .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
       .child(h_flex().px(12).pt(10).pb(8).gap(6).items_center()
         .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Decisions"))
+        .when(Boolean(ws), (el) => el.child(div().text_size(12).text_color(t.dim).truncate().child(ws)))
         .child(this.tag(t, `${open} open`, open ? t.accent : t.muted))
         .child(div().flex_1())
         .when(!props()?.tab, (el) => el.child(div().id("as-tab").px(4).text_size(12).text_color(t.dim).hover((s) => s.text_color(t.foreground))

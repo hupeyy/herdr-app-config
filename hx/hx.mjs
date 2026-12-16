@@ -15,7 +15,8 @@ import { proof, PROOF_USAGE } from "./proof.mjs";
 import { ticket, TICKET_USAGE } from "./ticket.mjs";
 import { review, REVIEW_USAGE } from "./review.mjs";
 
-const HOME = join(homedir(), ".config", "herdr-app");
+// HERDR_APP_HOME picks another app home (a test window), as herdr-app itself does.
+const HOME = process.env.HERDR_APP_HOME || join(homedir(), ".config", "herdr-app");
 const BRIDGE = join(HOME, "data", "hx");
 const BRIDGE_TIMEOUT_MS = 8000;
 const PROJECTS = join(homedir(), ".claude", "projects");

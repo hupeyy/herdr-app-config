@@ -4,7 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { home, theme, watchFolder, readTextFile, checking, shared, setShared, openOverlay } from "herdr";
-import { KINDS, pending, total } from "./queue.js";
+import { KINDS, pending, total, inRoot, countByRoot } from "./queue.js";
 
 const SAMPLE = {
   reviews: pending([
@@ -30,16 +30,17 @@ function openDeveloperTools(section) {
 
 export default class Review extends View {
   init(_props, cx) {
+    this.all = {}; // every workspace's items by kind; this.byKind is the workspace on screen
     this.byKind = {};
     this.error = "";
-    if (checking()) { this.byKind = SAMPLE; return; }
+    if (checking()) { this.all = SAMPLE; return; }
     for (const kind of KINDS.filter((k) => k.file)) {
       const file = `${home()}/.claude/${kind.file}`;
       const dir = file.replace(/\/[^/]*$/, "");
       cx.spawn(async (cx) => {
         for (;;) {
-          try { this.byKind[kind.key] = pending(await readTextFile(file) ?? ""); } catch (e) { this.error = String(e); }
-          setShared("review.open", { ...(shared("review.open") ?? {}), [kind.key]: this.byKind[kind.key]?.length ?? 0 });
+          try { this.all[kind.key] = pending(await readTextFile(file) ?? ""); } catch (e) { this.error = String(e); }
+          setShared("review.openByRoot", { ...(shared("review.openByRoot") ?? {}), [kind.key]: countByRoot(this.all[kind.key]) });
           cx.notify();
           if ((await watchFolder(dir).catch(() => null)) === null) return;
         }
@@ -76,7 +77,8 @@ export default class Review extends View {
 
   render() {
     const t = theme();
-    if (!checking()) this.byKind.tickets = shared("review.tickets") ?? [];
+    if (!checking()) this.all.tickets = shared("review.tickets") ?? [];
+    this.byKind = inRoot(this.all, shared("root.active"));
     const sum = total(this.byKind);
     return v_flex().id("review-root").size_full().min_h(0).bg(t.chrome)
       .child(h_flex().px(12).pt(10).pb(8).gap(6).items_center()

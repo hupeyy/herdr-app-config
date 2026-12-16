@@ -9,6 +9,10 @@ export const KINDS = [
   { key: "tickets", label: "Ticket drafts" },
 ];
 
+// Each item belongs to its asker's workspace (root); ones recorded before that belong to dev.
+export const LEGACY_ROOT = "r-dev";
+export const rootOf = (asker) => asker?.root ?? LEGACY_ROOT;
+
 const idNumber = (id) => Number(String(id).replace(/^[A-Z]+-/, "")) || 0;
 
 const prLabel = (p) => (p?.repo && p?.number ? `${p.repo}#${p.number}` : null);
@@ -26,7 +30,7 @@ export function pending(text) {
     let e;
     try { e = JSON.parse(line); } catch { continue; }
     if (e.ev === "add") {
-      byId.set(e.id, { id: e.id, title: title(e), asker: e.asker?.name ?? null, at: e.at ?? null, status: "pending" });
+      byId.set(e.id, { id: e.id, title: title(e), asker: e.asker?.name ?? null, root: rootOf(e.asker), at: e.at ?? null, status: "pending" });
       continue;
     }
     const r = byId.get(e.id);
@@ -36,6 +40,18 @@ export function pending(text) {
     else if (e.ev === "undo" && r.status === "answered") r.status = "pending";
   }
   return [...byId.values()].filter((r) => r.status === "pending").sort((a, b) => idNumber(a.id) - idNumber(b.id));
+}
+
+// The items of one workspace, every kind. An item with no root (an old ticket list) is dev's.
+export function inRoot(byKind, rootId) {
+  const want = rootId ?? LEGACY_ROOT;
+  return Object.fromEntries(Object.entries(byKind).map(([k, items]) => [k, (items ?? []).filter((i) => (i.root ?? LEGACY_ROOT) === want)]));
+}
+
+export function countByRoot(items) {
+  const out = {};
+  for (const i of items ?? []) { const r = i.root ?? LEGACY_ROOT; out[r] = (out[r] ?? 0) + 1; }
+  return out;
 }
 
 export const total = (byKind) => KINDS.reduce((sum, k) => sum + (byKind[k.key]?.length ?? 0), 0);
