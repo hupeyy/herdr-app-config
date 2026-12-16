@@ -273,7 +273,8 @@ async function installStep(s, folder) {
 // The shell waiting in the pane ("posix", "pwsh", "cmd"), or null while a program runs there.
 async function paneShell(terminal) {
   const g = await hc(["get", terminal, "--json"]).catch(() => null);
-  const fg = g?.stdout ? JSON.parse(g.stdout).foreground : null;
+  if (g?.code !== 0) throw new Error(`could not read pane ${terminal}: ${g?.stderr?.trim() || "hc get failed"}`);
+  const fg = JSON.parse(g.stdout).foreground;
   return fg ? shellKind(fg.name) : WIN ? "pwsh" : "posix";
 }
 
