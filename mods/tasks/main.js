@@ -68,7 +68,7 @@ function authorAvatar(t, pr) {
   const path = readyImage("github", pr.avatar);
   const root = Avatar.new().w(16).h(16).flex_none().rounded_full().overflow_hidden().bg(t.raised);
   return div().id(`author-${pr.url}`).flex_none().tooltip(pr.author).accessibility_label(pr.author)
-    .child((path ? root.image(AvatarImage.new(path).size_full()) : root)
+    .child((path ? root.image(AvatarImage.new(path).size_full().rounded_full()) : root)
       .fallback(AvatarFallback.new().size_full().flex().items_center().justify_center()
         .text_size(9).font_semibold().text_color(t.muted).child((pr.author[0] ?? "?").toUpperCase())));
 }
