@@ -321,7 +321,7 @@ function avatar(t, p, size = 18) {
   const path = readyImage("linear", p?.avatar);
   const fill = p?.color ?? t.raised;
   const root = Avatar.new().w(size).h(size).flex_none().rounded_full().overflow_hidden().bg(fill);
-  return (path ? root.image(AvatarImage.new(path).size_full()) : root)
+  return (path ? root.image(AvatarImage.new(path).size_full().rounded_full()) : root)
     .fallback(AvatarFallback.new().size_full().flex().items_center().justify_center()
       .text_size(Math.max(8, Math.round(size * 0.42))).font_semibold().text_color(p?.color ? "#ffffff" : t.muted)
       .child(p?.initials || initials(p?.name || "?")));
