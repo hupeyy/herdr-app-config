@@ -5,6 +5,7 @@
 //   shared("roots")       [{ id, name, folder, color, icon }]
 //   shared("space.root")  { spaceId: rootId }, explicit picks kept, the rest by folder
 //   shared("root.last")   { rootId: spaceId }, the dev workspace a root shows when you pick it
+//   shared("root.active") rootId, the workspace on screen; a new space with no pick joins it
 // The window buttons live here too, so they stay in the top corner.
 
 import { View, div, svg } from "gpui-kit";
@@ -35,15 +36,18 @@ function roots() {
   return seed;
 }
 
-// The root a space belongs to: an explicit pick, else the root whose folder holds the space's
-// folder or a terminal's folder (longest match), else the first root. Nothing is left orphaned.
+// The root a space belongs to: an explicit pick, else the root on screen (like a browser tab
+// opening in its window), else the root whose folder holds the space's folder or a terminal's
+// folder (longest match), else the first root. Nothing is left orphaned.
 function assign(list) {
   const explicit = shared("space.root") ?? {};
   const ids = new Set(list.map((r) => r.id));
+  const onScreen = ids.has(shared("root.active")) ? shared("root.active") : null;
   const all = panes();
   const next = {};
   for (const s of spaces()) {
     if (ids.has(explicit[s.id])) { next[s.id] = explicit[s.id]; continue; }
+    if (onScreen) { next[s.id] = onScreen; continue; }
     const folders = [s.folder, ...all.filter((p) => s.tabs.some((x) => x.id === p.tab)).map((p) => p.cwd)].map(norm).filter(Boolean);
     const match = list
       .filter((r) => folders.some((f) => f === norm(r.folder) || f.startsWith(`${norm(r.folder)}/`)))
@@ -182,6 +186,7 @@ export default class RootTabs extends View {
     const rootOf = assign(list);
     const activeSpace = spaces().find((s) => s.active);
     const active = activeSpace ? rootOf[activeSpace.id] : null;
+    if (active && shared("root.active") !== active) setShared("root.active", active);
     if (activeSpace && active && (shared("root.last") ?? {})[active] !== activeSpace.id) {
       setShared("root.last", { ...(shared("root.last") ?? {}), [active]: activeSpace.id });
     }
