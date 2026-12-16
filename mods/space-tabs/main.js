@@ -10,7 +10,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, setShared, home, watchFolder, readTextFile, writeTextFile } from "herdr";
+import { assignRoots, layoutsLoaded } from "./assign.js";
+import { spaces, panes, machines, run, openOverlay, theme, window, shared, setShared, home, appHome, watchFolder, readTextFile, writeTextFile } from "herdr";
 
 // Fallbacks only: a mark takes the theme's own ansi color, so it follows the palette.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
@@ -24,8 +25,6 @@ const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const PENDING_MS = 30000;
 // The "jira" and "github" icon choices are brand marks (Simple Icons, CC0), not workspace-chrome icons.
 const BRAND = { jira: "mods/file-icons/brand/jira.svg", github: "mods/file-icons/brand/github.svg" };
-// Both separators compare equal, so Windows and macOS folders match the same way.
-const norm = (path) => (path ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 
 function roots() {
   const list = shared("roots");
@@ -36,24 +35,14 @@ function roots() {
   return seed;
 }
 
-// The root a space belongs to: an explicit pick, else the root on screen (like a browser tab
-// opening in its window), else the root whose folder holds the space's folder or a terminal's
-// folder (longest match), else the first root. Nothing is left orphaned.
+// The root a space belongs to (assign.js).
 function assign(list) {
   const explicit = shared("space.root") ?? {};
-  const ids = new Set(list.map((r) => r.id));
-  const onScreen = ids.has(shared("root.active")) ? shared("root.active") : null;
   const all = panes();
-  const next = {};
-  for (const s of spaces()) {
-    if (ids.has(explicit[s.id])) { next[s.id] = explicit[s.id]; continue; }
-    if (onScreen) { next[s.id] = onScreen; continue; }
-    const folders = [s.folder, ...all.filter((p) => s.tabs.some((x) => x.id === p.tab)).map((p) => p.cwd)].map(norm).filter(Boolean);
-    const match = list
-      .filter((r) => folders.some((f) => f === norm(r.folder) || f.startsWith(`${norm(r.folder)}/`)))
-      .sort((a, b) => b.folder.length - a.folder.length)[0];
-    next[s.id] = (match ?? list[0]).id;
-  }
+  const next = assignRoots({
+    roots: list, explicit, onScreen: shared("root.active"), loaded: layoutsLoaded(machines()),
+    spaces: spaces().map((s) => ({ id: s.id, folders: [s.folder, ...all.filter((p) => s.tabs.some((x) => x.id === p.tab)).map((p) => p.cwd)] })),
+  });
   if (JSON.stringify(next) !== JSON.stringify(explicit)) setShared("space.root", next);
   return next;
 }
@@ -81,7 +70,7 @@ function applyPending() {
 // mod can write shared state. hx writes data/hx/req-<id>.json; this applies it and answers in
 // res-<id>.json. The answer is first written as a claim (create-only), so a second copy of this
 // mod cannot apply the same request twice.
-const HX_DIR = () => `${home()}/.config/herdr-app/data/hx`;
+const HX_DIR = () => `${appHome()}/data/hx`;
 const HX_RETRY_MS = 3000;
 
 function hxApply(req) {
