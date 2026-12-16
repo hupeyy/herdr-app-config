@@ -31,7 +31,7 @@ import { approvalSlots, approvalSummary } from "./approvals.js";
 import { PRESETS, setPrPrefs, prData, filteredPrs, prGroupsOf, prToolbar } from "./prs.js";
 import { INTEGRATIONS, integrations, setEnabled } from "./integrations.js";
 import { moveIssue } from "./linear-data.js";
-import { linearToolbar, linearBody, linearDrawer, linearIssues, keyForm } from "./linear.js";
+import { linearToolbar, linearBody, linearDrawer, linearIssues, keyForm, avatar as linearAvatar, linearAvatars } from "./linear.js";
 
 // Which mark a board tab and a rail section carry.
 const TAB_BRAND = { linear: "linear", jira: "jira", prs: "github" };
@@ -260,6 +260,7 @@ export default class Tasks extends View {
       await refresh({ force });
       cx.notify();
       if (this.rail && props()?.rail === "github") await downloadImages(authorAvatars(snapshot()), () => cx.notify());
+      if (!this.rail || props()?.rail === "linear") await downloadImages(linearAvatars(snapshot()), () => cx.notify());
     });
     this.reload = (cx) => tick(cx, true);
     // Each copy polls; refresh() skips the call when another copy fetched within the poll.
@@ -667,7 +668,7 @@ export default class Tasks extends View {
       div().flex_none().text_color(t.dim).child(x.key),
       div().flex_1().min_w(0).truncate().text_color(t.foreground).tooltip(x.project ? `${x.summary}\nProject: ${x.project}` : x.summary).child(x.summary),
       ...(x.filedByMe ? [div().flex_none().text_size(11).text_color(t.muted).child("Filed by you")]
-        : all && !x.mine ? [div().flex_none().max_w(80).truncate().text_size(11).text_color(t.muted).child(x.assignee)] : []),
+        : all && !x.mine ? [div().id(`lra-${x.key}`).flex_none().tooltip(x.assignee).accessibility_label(x.assignee).child(linearAvatar(t, x.assigneePerson ?? { name: x.assignee }, 16))] : []),
       ...(withStatus ? [pill(t, x.status, CATEGORY[x.category])] : []),
       ...(x.scope === "none" ? [div().flex_none().text_size(11).text_color(t.dim).child("No cycle")] : []),
     ]);

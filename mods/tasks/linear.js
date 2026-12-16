@@ -11,7 +11,7 @@ import { ago, branchName } from "./detail-data.js";
 import { startSpec } from "./start.js";
 import { ink, onFill } from "./colors.js";
 import { brand, brandColor, LINEAR } from "./brand.js";
-import { richMarkdown, readyImage } from "./images.js";
+import { richMarkdown, readyImage, trackImages } from "./images.js";
 
 const PREFS = "tasks.linear";
 const VIEWS = [["list", "List"], ["board", "Board"], ["project", "Projects"]];
@@ -176,7 +176,7 @@ function row(view, t, snap, x, { showProject }) {
     // Only the pill changes the status; the rest of the cell opens the issue like the row.
     .child(h_flex().w(100).flex_none().child(pill(t, x).id(`lst-${x.key}`).cursor_pointer().tooltip(`${x.status}: click to change`)
       .on_click((_e, cx) => { cx.stop_propagation(); view.picking = picking ? null : `l-${x.key}`; cx.notify(); })))
-    .child(div().w(30).flex_none().text_size(11).text_color(t.muted).tooltip(x.assignee).child(initials(x.assignee)))
+    .child(div().id(`lla-${x.key}`).w(30).flex_none().tooltip(x.assignee).accessibility_label(x.assignee).child(avatar(t, assigneeOf(x), 18)))
     .child(div().w(60).flex_none().text_color(x.urgent ? ink(t, "blocked", t.popover) : t.muted).child(x.priority))
     .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.summary))
     .when(showProject && Boolean(x.project), (el) => el.child(div().max_w(220).flex_none().truncate().text_size(11).text_color(t.dim).child(x.project)))
@@ -248,7 +248,7 @@ function boardView(view, t, snap, issues) {
       .when(Boolean(x.moving), (el) => el.child(div().text_color(ink(t, "working", t.surface)).frames(SPINNER, 80)))
       .child(div().flex_1())
       .child(div().text_color(x.urgent ? ink(t, "blocked", t.surface) : t.dim).child(x.priority))
-      .when(!x.mine, (el) => el.child(div().id(`lcas-${x.key}`).text_color(t.muted).tooltip(x.assignee).child(initials(x.assignee)))))
+      .when(!x.mine, (el) => el.child(div().id(`lcas-${x.key}`).tooltip(x.assignee).accessibility_label(x.assignee).child(avatar(t, assigneeOf(x), 16)))))
     .child(div().text_size(12.5).text_color(t.foreground).child(x.summary))
     .when(Boolean(x.project), (el) => el.child(div().text_size(11).truncate().text_color(t.dim).child(x.project)));
   return h_flex().id("lkanban").size_full().min_h(0).gap(10).px(4).pb(4).overflow_x_scrollbar()
@@ -317,7 +317,13 @@ function startWorkspace(issue) {
 const agentPrompt = (x) => `Work on Linear issue ${x.key}: ${x.summary}\n\n${x.url}\n\n${x.description}`;
 
 // A person as Linear draws them: the avatar picture once downloaded, else initials on their colour.
-function avatar(t, p, size = 18) {
+// Snapshots from before assigneePerson was fetched carry only the name.
+const assigneeOf = (x) => x.assigneePerson ?? { name: x.assignee };
+
+// Queues the assignee photos the board and rail draw.
+export const linearAvatars = (snap) => linearIssues(snap).map((x) => x.assigneePerson?.avatar).filter(Boolean).flatMap((url) => trackImages("linear", `![](${url})`));
+
+export function avatar(t, p, size = 18) {
   const path = readyImage("linear", p?.avatar);
   const fill = p?.color ?? t.raised;
   const root = Avatar.new().w(size).h(size).flex_none().rounded_full().overflow_hidden().bg(fill);
