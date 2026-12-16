@@ -3,7 +3,7 @@
 // mod.open or a tab) it is the full board. Each source can be switched off (integrations.js).
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, TextareaState } from "gpui-base";
+import { v_flex, h_flex, InputState, TextareaState, Avatar, AvatarImage, AvatarFallback } from "gpui-base";
 import { spaces, focused, panes, props, theme, layout, closeOverlay, openOverlay, notify, run, shared, setShared, settings } from "herdr";
 
 // One board at a time. An open board holds a lease in shared("tasks.board"), renewed every 15 s
@@ -25,6 +25,7 @@ import { ticketDrawer, prPage, labelChips } from "./detail.js";
 import { toolbar, jiraBody } from "./jira.js";
 import { ink, onFill } from "./colors.js";
 import { brand } from "./brand.js";
+import { trackImages, downloadImages, readyImage } from "./images.js";
 import { PR_ACTIONS, prActions, ownMenu, openPrMenu } from "./pr-menu.js";
 import { approvalSlots, approvalSummary } from "./approvals.js";
 import { PRESETS, setPrPrefs, prData, filteredPrs, prGroupsOf, prToolbar } from "./prs.js";
@@ -59,6 +60,19 @@ function find(node, id) {
   }
   return null;
 }
+// The review requests' authors as GitHub avatars, keyed in the shared image cache.
+const authorAvatars = (snap) => (snap?.review ?? []).filter((p) => p.avatar).flatMap((p) => trackImages("github", `![](${p.avatar})`));
+
+// A request's author as their avatar (initial until it downloads); the name is the tooltip and the screen-reader label.
+function authorAvatar(t, pr) {
+  const path = readyImage("github", pr.avatar);
+  const root = Avatar.new().w(16).h(16).flex_none().rounded_full().overflow_hidden().bg(t.raised);
+  return div().id(`author-${pr.url}`).flex_none().tooltip(pr.author).accessibility_label(pr.author)
+    .child((path ? root.image(AvatarImage.new(path).size_full()) : root)
+      .fallback(AvatarFallback.new().size_full().flex().items_center().justify_center()
+        .text_size(9).font_semibold().text_color(t.muted).child((pr.author[0] ?? "?").toUpperCase())));
+}
+
 // The rail goes compact when it is drawn under 160 px. Its measured width (on_size_change) decides;
 // before the first measure, the column's layout size clamped to its min and max. The raw px alone
 // misleads: a panel dragged to 24 px stays in the layout while herdr draws it at its 280 px min.
@@ -242,7 +256,11 @@ export default class Tasks extends View {
     }
     this.move = (ticket, column, cx) => cx.spawn(async (cx) => { await moveTicket(ticket, column); cx.notify(); });
     this.moveLinear = (issue, column, cx) => cx.spawn(async (cx) => { await moveIssue(issue, column); cx.notify(); });
-    const tick = (cx, force) => cx.spawn(async (cx) => { await refresh({ force }); cx.notify(); });
+    const tick = (cx, force) => cx.spawn(async (cx) => {
+      await refresh({ force });
+      cx.notify();
+      if (this.rail && props()?.rail === "github") await downloadImages(authorAvatars(snapshot()), () => cx.notify());
+    });
     this.reload = (cx) => tick(cx, true);
     // Each copy polls; refresh() skips the call when another copy fetched within the poll.
     cx.timer.every(POLL_MS, (cx) => tick(cx, false));
@@ -698,7 +716,7 @@ export default class Tasks extends View {
       conflictChip(t, pr),
       div().flex_none().text_color(pr.branch === branch ? ink(t, "accent", paper) : t.dim).child(`#${pr.number}`),
       div().flex_1().min_w(0).truncate().text_color(pr.draft ? t.muted : t.foreground).tooltip(`${pr.repo} #${pr.number}  ${pr.title}`).child(pr.title),
-      ...(withAuthor ? [div().flex_none().max_w(90).truncate().text_color(t.muted).child(pr.author)] : []),
+      ...(withAuthor ? [authorAvatar(t, pr)] : []),
       ...(withAuthor ? [myReviewBadge(t, pr, "glyph")] : []),
       reviewBadge(t, pr),
     ].filter(Boolean));

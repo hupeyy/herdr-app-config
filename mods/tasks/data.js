@@ -28,7 +28,7 @@ const PR_FIELDS = `
 fragment pr on PullRequest {
   number title url isDraft reviewDecision mergeable headRefName baseRefName updatedAt
   stack { number size } stackEntry { position }
-  author { __typename login }
+  author { __typename login avatarUrl(size: 40) }
   repository { name }
   labels(first: 10) { nodes { name color } }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
@@ -315,6 +315,7 @@ function toPr(node, me) {
     // place in it, 1 = the bottom, based on dev.
     stack: node.stack ? { number: node.stack.number, size: node.stack.size, at: node.stackEntry?.position ?? 0 } : null,
     author: node.author?.login ?? "",
+    avatar: node.author?.avatarUrl ?? null,
     ticket: ticketOf(node.headRefName) ?? ticketOf(node.title),
   };
 }
