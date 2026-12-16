@@ -1,6 +1,6 @@
 // Workspace dialogs. Four modes, from props:
 //   (none)            New workspace: a root (folder, name, color, icon) and its first dev workspace
-//   { editRoot: id }  Edit workspace: a root's name, folder, color, icon
+//   { editRoot: id }  Edit workspace: a root's name, folder, color, icon, integrations, GitHub owner
 //   { newDev: id }    New dev workspace in that root: name, folder, color, icon, what it starts with
 //   { edit: spaceId } Edit dev workspace: name, Poké Ball, Pokémon
 // A dev workspace is a herdr space. space.new returns no id, so a new one's color, icon and root
@@ -8,6 +8,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { NAMES, nameOf, dexNo, iconBox } from "./pokemon-names.js";
+import { SOURCES, DEFAULT_OWNER, initialSettings, settingsPatch, validOwner } from "./workspace-settings.js";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, focused, run, theme, home, appHome, props, closeOverlay, shared, setShared, pickFolder, knownAgents, readTextFile, exec, window } from "herdr";
 
@@ -77,6 +78,12 @@ export default class WorkspaceDialog extends View {
     }
     this.color = "ansi6";
     this.icon = null; // null: the name's first letter
+    if (this.mode === "editRoot" || this.mode === "newRoot") {
+      this.settings = { ...initialSettings(this.mode === "editRoot" ? this.root : null, shared("tasks.integrations")), touched: false };
+      this.owner = InputState.new({ value: this.settings.owner, placeholder: `${DEFAULT_OWNER} (an org or a user)` });
+      this.owner.on("change", (_e, cx) => { this.settings.touched = true; cx.notify(); });
+      this.owner.on("submit", (_e, cx) => this.submit(cx));
+    }
     if (this.root && this.mode === "editRoot") {
       this.name.set_value(this.root.name);
       this.color = this.root.color ?? "ansi6";
@@ -185,14 +192,17 @@ export default class WorkspaceDialog extends View {
       return;
     }
     if (!folder) { this.error = "Pick a folder."; cx.notify(); return; }
+    const owner = this.owner?.value().trim() ?? "";
+    if (!validOwner(owner)) { this.error = `Not a GitHub owner name: ${owner}`; cx.notify(); return; }
+    const own = this.settings ? settingsPatch({ ...this.settings, owner }) : {};
     cx.spawn(async (cx) => {
       // A missing folder would only show as a failed terminal; say it here instead.
       if (!(await this.folderExists(folder))) { this.error = `No such folder: ${folder}`; cx.notify(); return; }
       if (this.mode === "editRoot") {
-        setShared("roots", roots().map((r) => (r.id === this.root.id ? { ...r, name: name || basename(folder), folder, color: this.color, icon: this.icon } : r)));
+        setShared("roots", roots().map((r) => (r.id === this.root.id ? { ...r, name: name || basename(folder), folder, color: this.color, icon: this.icon, ...own } : r)));
       } else if (this.mode === "newRoot") {
         const id = `r-${Date.now().toString(36)}`;
-        setShared("roots", [...roots(), { id, name: name || basename(folder), folder, color: this.color, icon: this.icon }]);
+        setShared("roots", [...roots(), { id, name: name || basename(folder), folder, color: this.color, icon: this.icon, ...own }]);
         // A root shows through its dev workspaces, so it starts with one.
         this.newSpace({ folder, name: "main" }, id);
       } else {
@@ -269,6 +279,30 @@ export default class WorkspaceDialog extends View {
       .child(div().flex_1().min_w(0).text_size(11.5).text_color(p?.failed && !running ? t.blocked : t.dim).child(status));
   }
 
+  // The workspace's own sources for the Tasks panels. A root nobody set follows the global switches.
+  integrationsSection(t) {
+    const s = this.settings;
+    const toggle = (key, label) => {
+      const on = s.integrations[key] !== false;
+      return h_flex().id(`source-${key}`).h(28).px(10).gap(8).flex_none().items_center().rounded(7).text_size(12)
+        .border_1().border_color(on ? t.accent : t.border).bg(on ? t.selected : t.surface)
+        .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
+        .role("switch").checked(on).accessibility_label(label)
+        .on_click((_e, cx) => { s.integrations = { ...s.integrations, [key]: !on }; s.touched = true; cx.notify(); })
+        .child(div().size(8).rounded(4).bg(on ? t.working : t.dim))
+        .child(label);
+    };
+    const own = s.scoped || s.touched;
+    return v_flex().gap(8)
+      .child(h_flex().gap(6).flex_wrap().children(SOURCES.map(([key, label]) => toggle(key, label))))
+      .when(s.integrations.github !== false, (el) => el.child(h_flex().gap(8).items_center()
+        .child(div().w(90).flex_none().text_size(12).text_color(t.muted).child("GitHub owner"))
+        .child(this.field(t, this.owner))))
+      .child(div().text_size(11.5).text_color(t.dim).child(own
+        ? "This workspace's Tasks panels use these sources only."
+        : "Follows the Tasks board's own switches until you change one here."));
+  }
+
   section(t, label, child) {
     return v_flex().gap(6).child(div().text_size(11.5).font_medium().text_color(t.dim).child(label)).child(child);
   }
@@ -334,6 +368,7 @@ export default class WorkspaceDialog extends View {
             .text_color(this.icon === name ? t.foreground : t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(name)
             .on_click((_e, cx) => { this.icon = name; cx.notify(); })
             .child(svg(ICON(name)).size(15)))))))
+        .when(Boolean(this.settings), (el) => el.child(this.section(t, "Integrations", this.integrationsSection(t))))
         .when(picks && Boolean(this.pokeSearch), (el) => el.child(this.section(t, "Pokémon", v_flex().gap(10)
           .child(this.pokemonSection(t)).child(this.spriteUpdate(t, button)))))
         .when(showStart, (el) => el.child(this.section(t, "Start with", v_flex().gap(8)

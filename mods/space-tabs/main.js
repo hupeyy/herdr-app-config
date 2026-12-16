@@ -91,7 +91,8 @@ function hxApply(req) {
     case "root.add": {
       if (!req.name || !req.folder) throw new Error("root.add needs name and folder");
       const id = `r-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      setShared("roots", [...list, { id, name: req.name, folder: req.folder, color: req.color ?? "ansi6", icon: null }]);
+      const own = Object.fromEntries(["integrations", "ghOwner"].filter((k) => req[k] != null).map((k) => [k, req[k]]));
+      setShared("roots", [...list, { id, name: req.name, folder: req.folder, color: req.color ?? "ansi6", icon: null, ...own }]);
       return { id };
     }
     case "root.remove": {
@@ -105,7 +106,7 @@ function hxApply(req) {
     }
     case "root.update": {
       if (!find(req.id)) throw new Error(`no workspace ${req.id}`);
-      const patch = Object.fromEntries(["name", "folder", "color"].filter((k) => req[k] != null).map((k) => [k, req[k]]));
+      const patch = Object.fromEntries(["name", "folder", "color", "integrations", "ghOwner"].filter((k) => req[k] != null).map((k) => [k, req[k]]));
       setShared("roots", list.map((r) => (r.id === req.id ? { ...r, ...patch } : r)));
       return { id: req.id };
     }
@@ -169,7 +170,7 @@ export default class RootTabs extends View {
       })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "space-new", kind: "dialog", width: 560, height: 470, props: { editRoot: root.id } });
+        openOverlay({ mod: "space-new", kind: "dialog", width: 560, height: 640, props: { editRoot: root.id } });
       })
       .child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center()
         .text_size(10.5).font_bold().text_color(inkOn(fill))
