@@ -47,7 +47,6 @@
 !/mods/tabs-tasks/
 !/mods/tasks/
 !/mods/vim-nav/
-!/mods/ci-progress/
 
 # Written by herdr into each mod on start.
 gpui-kit.d.ts

@@ -185,16 +185,6 @@
                         }
                       ],
                       "active": "files"
-                    },
-                    {
-                      "id": "ci",
-                      "type": "block",
-                      "content": {
-                        "mod": "ci-progress"
-                      },
-                      "size": {
-                        "px": 220
-                      }
                     }
                   ],
                   "size": {

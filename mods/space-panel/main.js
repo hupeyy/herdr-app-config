@@ -5,11 +5,13 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, HoverCard } from "gpui-base";
-import { spaces, agents, terminals, panes, run, theme, shared, setShared, setAgentOrder, knownAgents, props, openOverlay, closeOverlay, exec, home, appHome, readTextFile, writeTextFile, playSound, settings, watchFolder } from "herdr";
+import { spaces, agents, terminals, panes, run, theme, shared, setShared, setAgentOrder, knownAgents, props, openOverlay, closeOverlay, exec, home, appHome, readTextFile, writeTextFile, playSound, settings, watchFolder, checking, window } from "herdr";
 import { fileIcon, isLight } from "./file-icons/icons.js";
 import { NAMES, nameOf, ICON_LAST, iconBox } from "./pokemon-names.js";
 import { loadSprite, VERSION as SPRITE_VERSION } from "./pokemon-sprites.js";
 import { flowsOf, flowBars } from "./flows.js";
+import { ciBars } from "./ci-bars.js";
+import { POLL_MS as CI_POLL_MS, queryFor, parseByUrl } from "./ci.js";
 
 // ---- A Pokémon per dev workspace, after mathieucroset/herdr-pokemon-agents (MIT) ----
 // Its menu icons (PokeAPI, gen VII, 40x30) are downloaded on first use into the herdr-app home;
@@ -421,6 +423,11 @@ export default class DevWorkspaces extends View {
     });
     cx.timer.every(WORK_POLL_MS, (cx) => this.pollWork(cx));
     this.pollWork(cx);
+    this.ci = {}; // PR url -> its CI (ci.js), for the open PRs the cards name
+    this.ciWant = new Map(); // PR url -> when a card last named it
+    this.ciAsked = new Set();
+    this.ciAt = 0;
+    cx.timer.every(10000, (cx) => this.pollCi(cx));
     this.subagents = new Map(); // claude session id -> its subagents (scan-agents.mjs)
     cx.timer.every(AGENT_POLL_MS, (cx) => this.pollAgents(cx));
     this.pollAgents(cx);
@@ -518,6 +525,30 @@ export default class DevWorkspaces extends View {
   // Each live Claude session's tickets and PRs (scan-work.mjs reads its transcript), filed under
   // the dev workspace its pane is in, in shared "space.work". A session that exited keeps its finds
   // there until that dev workspace closes; a /clear (a new session in the same terminal) drops them.
+  // CI for the PRs the cards show: once a minute while the window shows, and soon after a card
+  // names a PR not asked about yet. Read-only; one GraphQL query for all of them.
+  pollCi(cx) {
+    if (checking() || this.ciLoading) return;
+    const now = Date.now();
+    for (const [url, at] of this.ciWant) if (now - at > 120000) this.ciWant.delete(url);
+    const urls = [...this.ciWant.keys()];
+    const query = queryFor(urls);
+    if (!query) return;
+    const due = now - this.ciAt >= CI_POLL_MS && window()?.visible;
+    if (!due && urls.every((u) => this.ciAsked.has(u))) return;
+    this.ciLoading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("gh", ["api", "graphql", "-f", `query=${query}`], { timeout: 30000 });
+        const json = JSON.parse(r.stdout || "{}");
+        if (json.data) { this.ci = parseByUrl(json); this.ciAsked = new Set(urls); }
+      } catch {}
+      this.ciAt = Date.now();
+      this.ciLoading = false;
+      cx.notify();
+    });
+  }
+
   pollWork(cx) {
     if (this.scanning) return;
     const tabSpace = new Map(spaces().flatMap((s) => s.tabs.map((tab) => [tab.id, s.id])));
@@ -768,6 +799,8 @@ export default class DevWorkspaces extends View {
       .sort((a, b) => (STATUS_RANK[a.status] ?? 9) - (STATUS_RANK[b.status] ?? 9) || (b.at ?? 0) - (a.at ?? 0))[0];
     const menuHeight = 44 + 30 * (this.agentChoices.length + (space.active ? 4 : 3));
     const flows = flowsOf(this.flows ?? [], space, { cwds: mine.map((p) => p.cwd).filter(Boolean), key });
+    for (const p of prs) this.ciWant?.set(p.url, Date.now());
+    const ci = prs.map((p) => this.ci?.[p.url]).filter(Boolean);
 
     // Narrow sidebar: the Poké Ball above the Pokémon, one card per dev workspace.
     if (ctx.compact) {
@@ -781,7 +814,8 @@ export default class DevWorkspaces extends View {
         })
         .child(mark)
         .when(this.pokemonReady && Boolean(this.pokemon?.[space.id]), (el) => el.child(this.pokemonButton(space, { compact: true })))
-        .when(flows.length > 0, (el) => el.child(flowBars(t, `cf-${space.id}`, flows, true)));
+        .when(flows.length > 0, (el) => el.child(flowBars(t, `cf-${space.id}`, flows, true)))
+        .when(ci.length > 0, (el) => el.child(ciBars(t, `cc-${space.id}`, ci, true)));
     }
 
     return v_flex().id(`card-${space.id}`).mx(8).mt(8).p(8).gap(3).flex_none().rounded(10)
@@ -839,6 +873,7 @@ export default class DevWorkspaces extends View {
           .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openClearMenu(space, issues, tickets, prs, cleared); }))))
       .when(flows.length > 0, (el) => el.child(flowBars(t, `f-${space.id}`, flows, false, this.flowsOpen?.has(space.id),
         (cx) => { this.flowsOpen ??= new Set(); this.flowsOpen.has(space.id) ? this.flowsOpen.delete(space.id) : this.flowsOpen.add(space.id); cx.notify(); })))
+      .when(ci.length > 0, (el) => el.child(ciBars(t, `c-${space.id}`, ci, false)))
       .when(!open, (el) => el.when(Boolean(latest), (el) => el.child(this.row(t, { ...latest, depth: 0 }))))
       .when(open, (el) => el
         .child(h_flex().px(4).pt(3).gap(4).items_center()

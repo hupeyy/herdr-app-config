@@ -1,22 +1,24 @@
-// CI progress: pure logic, no herdr import, so node tests can load it.
-// One GitHub search returns every open PR of mine in the org with its last commit's checks.
+// CI on the space cards: pure logic, no herdr import, so node tests can load it.
+// One read-only GraphQL query asks for the PRs the cards name, each with its last commit's checks.
 
 export const POLL_MS = 60_000;
+const MAX_PRS = 40; // per query; keeps its cost at about 1 point
 
-export const QUERY = `query($q: String!) {
-  search(query: $q, type: ISSUE, first: 50) {
-    nodes { ... on PullRequest {
-      number title url isDraft updatedAt repository { name }
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
-        __typename
-        ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
-        ... on StatusContext { context state targetUrl createdAt }
-      } } } } } }
-    } }
-  }
-}`;
+const FIELDS = `number title url state isDraft updatedAt repository { name }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
+    __typename
+    ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
+    ... on StatusContext { context state targetUrl createdAt }
+  } } } } } }`;
 
-export const searchFor = (org) => `is:pr is:open author:@me org:${org}`;
+const PR_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
+
+// The query for these PR URLs (one alias each), or null when none is a GitHub PR.
+export function queryFor(urls) {
+  const parts = [...new Set(urls)].map((u) => PR_URL.exec(u ?? "")).filter(Boolean).slice(0, MAX_PRS)
+    .map((m, i) => `p${i}: repository(owner: ${JSON.stringify(m[1])}, name: ${JSON.stringify(m[2])}) { pullRequest(number: ${Number(m[3])}) { ${FIELDS} } }`);
+  return parts.length ? `query {\n${parts.join("\n")}\n}` : null;
+}
 
 // Worst first: the PR's state is the first of these that any current check has.
 export const STATES = ["failed", "timed_out", "cancelled", "running", "queued", "passed", "skipped"];
@@ -72,9 +74,14 @@ export function countBy(checks) {
   return counts;
 }
 
-export function parse(json) {
-  const nodes = json?.data?.search?.nodes ?? [];
-  const prs = nodes.filter((n) => n?.url).map((n) => {
+// url -> the PR's CI, for the PRs that are still open.
+export function parseByUrl(json) {
+  const nodes = Object.values(json?.data ?? {}).map((r) => r?.pullRequest).filter((n) => n?.state === "OPEN");
+  return Object.fromEntries(parse(nodes).map((p) => [p.url, p]));
+}
+
+export function parse(nodes) {
+  const prs = (nodes ?? []).filter((n) => n?.url).map((n) => {
     const commit = n.commits?.nodes?.[0]?.commit;
     const raw = (commit?.statusCheckRollup?.contexts?.nodes ?? []).map(checkOf);
     const { checks, superseded } = latestChecks(raw);
@@ -87,17 +94,4 @@ export function parse(json) {
   });
   prs.sort((a, b) => rank(a.state) - rank(b.state) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
   return prs;
-}
-
-// The button's badge: how many PRs need a look (failed, timed out, cancelled), and how many still run.
-export function summary(prs) {
-  const bad = prs.filter((p) => ["failed", "timed_out", "cancelled"].includes(p.state)).length;
-  const busy = prs.filter((p) => ["running", "queued"].includes(p.state)).length;
-  return { bad, busy, total: prs.length };
-}
-
-export function age(iso, now = Date.now()) {
-  if (!iso) return "";
-  const s = Math.max(0, Math.floor((now - Date.parse(iso)) / 1000));
-  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
 }
