@@ -11,7 +11,7 @@ const here = new URL(".", import.meta.url).pathname;
 const root = mkdtempSync(join(tmpdir(), "reader-offset-"));
 const app = join(root, "app"), home = join(root, "home");
 mkdirSync(join(app, "mods", "reader"), { recursive: true });
-copyFileSync(`${here}../parse.mjs`, join(app, "mods", "reader", "parse.mjs"));
+for (const f of ["parse.mjs", "pics.js"]) copyFileSync(`${here}../${f}`, join(app, "mods", "reader", f));
 const session = "11111111-2222-3333-4444-555555555555";
 const transcript = join(home, ".claude", "projects", "-tmp-x", `${session}.jsonl`);
 mkdirSync(join(transcript, ".."), { recursive: true });

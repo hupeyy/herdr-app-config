@@ -48,12 +48,15 @@ assert.equal(p.question, "Do you want to proceed?");
 assert.deepEqual(p.context, ["mkdir -p out && date > out/stamp.txt"]);
 assert.equal(p.options.length, 4);
 assert.equal(p.esc && p.tab, true);
+assert.equal(p.tool, "Bash command");
+assert.deepEqual(p.request, ["mkdir -p out && date > out/stamp.txt"]);
 
 p = read("perm-edit");
 assert.equal(p.question, "Do you want to overwrite note.txt?");
 assert.equal(p.options.length, 3);
 
 assert.deepEqual(p.context, []); // not the file's last lines
+assert.deepEqual(p.request, []); // a diff is no request to show
 
 p = read("perm-create");
 assert.equal(p.question, "Do you want to create README.md?");

@@ -8,19 +8,25 @@
 // --full returns the kept tail of items too (a Reader that just opened). The mod runs it through
 // exec: readTextFile caps at 1 MiB and transcripts grow past that.
 
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { imageSize } from "./pics.js";
 
 const PROJECTS = join(homedir(), ".claude", "projects");
 const STATE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "data", "reader");
-const VERSION = 13; // bump when items change shape: older state is parsed again from the start
+const VERSION = 15; // bump when items change shape: older state is parsed again from the start
 const KEEP = 400; // items kept for a Reader that opens late
 const CHUNK = 8 * 2 ** 20; // read at most this much per run, so a huge first read stays under exec's limits
 const HEAD = 6; // tool result lines shown before folding
 const LINE = 200;
 const DECISIONS = 30;
+const CALLS = 8; // started tool calls with no result yet, kept for a permission prompt
+const IMG_DIR = join(STATE_DIR, "img");
+const IMG_KEEP = 600; // newest image files kept in IMG_DIR
+const IMG_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
 const TICKET = /(?<![A-Za-z0-9-])([A-Z][A-Z0-9]+-\d+)(?![A-Za-z0-9])/g;
 const PR_URL = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/g;
@@ -68,6 +74,35 @@ const start = state.offset; // the Reader compares it with where it stopped: ano
 // ---- entries to items ----
 
 function push(item) { items.push(item); }
+// An image block as a file the Reader can draw: { p, w, h }, p relative to the app folder, w and h
+// its pixel size (the Reader lays the row out before the picture loads). Base64 is written once
+// (named by its hash) and never goes into an item, the state file or stdout.
+let imagesWritten = 0;
+function savePic(block) {
+  const s = block?.source;
+  if (s?.type !== "base64" || typeof s.data !== "string" || !s.data) return null;
+  const name = `${createHash("sha1").update(s.data).digest("hex").slice(0, 20)}.${IMG_EXT[s.media_type] ?? "png"}`;
+  const file = join(IMG_DIR, name);
+  const head = Buffer.from(s.data.slice(0, 87384), "base64"); // 64 KiB holds any header we read
+  if (!existsSync(file)) {
+    mkdirSync(IMG_DIR, { recursive: true });
+    writeFileSync(file, Buffer.from(s.data, "base64"));
+    imagesWritten++;
+  }
+  return { p: `data/reader/img/${name}`, ...imageSize(head) };
+}
+const picsOf = (blocks) => (Array.isArray(blocks) ? blocks.filter((b) => b?.type === "image").map(savePic).filter(Boolean).slice(0, 8) : []);
+// A picture named by its path (a pasted file): its size from the file's first bytes, when readable.
+function picAt(path) {
+  try {
+    const fd = openSync(path, "r");
+    try { const b = Buffer.alloc(65536); const n = readSync(fd, b, 0, b.length, 0); return { p: path, ...imageSize(b.subarray(0, n)) }; } finally { closeSync(fd); }
+  } catch { return { p: path }; }
+}
+function pruneImages() {
+  const files = readdirSync(IMG_DIR).map((f) => ({ f, at: statSync(join(IMG_DIR, f)).mtimeMs })).sort((a, b) => b.at - a.at);
+  for (const { f } of files.slice(IMG_KEEP)) unlinkSync(join(IMG_DIR, f));
+}
 // The newest user message of this run, when it carries pasted images ("[Image #1]").
 function imageMessage() { const u = items.findLast((x) => x.k === "user"); return u && /\[Image #\d+\]/.test(u.text) ? u : null; }
 const short = (s, n) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -210,7 +245,8 @@ function toolSummary(name, input = {}) {
   if (name === "Agent") return { label: `${input.subagent_type ?? "agent"}: ${short(input.description ?? input.prompt, 100)}` };
   if (name === "Skill") return { label: input.skill ?? "" };
   if (name === "AskUserQuestion") return { label: short(input.questions?.[0]?.question, 120) };
-  return { label: short(JSON.stringify(input), 120) };
+  // Any other tool (an MCP call): its whole input, so a permission prompt can show what it sends.
+  return { label: short(JSON.stringify(input), 120), detail: JSON.stringify(input, null, 2).slice(0, 8000), input: true };
 }
 
 function take(line) {
@@ -221,6 +257,14 @@ function take(line) {
   else if (e.type === "ai-title" && e.aiTitle && !state.title) state.title = e.aiTitle;
   if (e.type === "pr-link" && e.prUrl) { notePr(e.prUrl, (e.prRepository ?? "").split("/").pop(), e.prNumber); return; }
   if (e.type === "permission-mode" && e.permissionMode) state.mode = e.permissionMode;
+  // A tool call about to run. While its permission prompt waits, this is the only entry that
+  // holds the call (the assistant message is written later), so the Reader shows it from here.
+  if (e.type === "call-started" && e.toolUseId && e.name) {
+    const calls = (state.calls ??= {});
+    calls[e.toolUseId] = { id: e.toolUseId, name: e.name, t, ...toolSummary(e.name, e.input ?? {}) };
+    for (const id of Object.keys(calls).slice(0, -CALLS)) delete calls[id];
+    return;
+  }
   if (e.version) state.cc = e.version;
   if (e.cwd) state.cwd = e.cwd;
   if (e.type === "cost-state") {
@@ -243,10 +287,11 @@ function take(line) {
   if (e.type === "attachment" && e.attachment?.type === "queued_command" && e.attachment.commandMode === "prompt") {
     const p = e.attachment.prompt;
     const text = (typeof p === "string" ? p : Array.isArray(p) ? p.filter((x) => x?.type === "text").map((x) => x.text).join("\n") : "").trim();
-    if (!text) return;
+    const pics = e.attachment.inlinedImagePaths?.length ? e.attachment.inlinedImagePaths.slice(0, 8).map(picAt) : picsOf(p);
+    if (!text && !pics.length) return;
     const peer = text.match(/^<hc from="([^"]*)"(?:\s+reach=(?:'([^']*)'|"([^"]*)"))?>([\s\S]*?)<\/hc>$/);
     if (peer) push({ k: "peer", t, from: peer[1], reach: peer[2] ?? peer[3] ?? null, text: peer[4].trim() });
-    else push({ k: "user", t, text, queued: true });
+    else push({ k: "user", t, text: text || "[image]", queued: true, ...(pics.length ? { pics } : {}) });
     touch(peer ? peer[4] : text);
     return;
   }
@@ -282,7 +327,8 @@ function take(line) {
   if (e.type === "user" && e.isMeta && Array.isArray(content)) {
     const paths = content.map((c) => c?.text?.match(/^\[Image: source: (.+)\]$/)?.[1]).filter(Boolean);
     const last = paths.length ? imageMessage() : null;
-    if (last) last.pics = [...(last.pics ?? []), ...paths].slice(0, 8);
+    // The message's own image blocks were saved already: the source file would show them twice.
+    if (last && !last.inlined) last.pics = [...(last.pics ?? []), ...paths.map(picAt)].slice(0, 8);
   }
   // /context writes a markdown copy of its output as a hidden message right after the command.
   if (e.type === "user" && e.isMeta && typeof content === "string" && content.startsWith("## ")) {
@@ -292,13 +338,17 @@ function take(line) {
   if (e.type !== "user" || e.isMeta) return;
   if (e.isCompactSummary) { push({ k: "sys", kind: "summary", t, text: short(textOf(content), 4000) }); return; }
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
+  const before = items.length;
+  const pasted = picsOf(blocks);
   for (const c of blocks) {
     if (c.type === "tool_result") {
+      if (state.calls) delete state.calls[c.tool_use_id];
       const raw = typeof c.content === "string" ? c.content : textOf(c.content);
       const text = raw.replace(REMINDER, "").trim();
       const name = state.toolNames[c.tool_use_id];
       const lines = text.split("\n");
-      const image = Array.isArray(c.content) && c.content.some((x) => x?.type === "image");
+      const pics = picsOf(c.content);
+      const image = pics.length > 0 || (Array.isArray(c.content) && c.content.some((x) => x?.type === "image"));
       if (name === "AskUserQuestion" && state.pendingAsk?.id === c.tool_use_id) {
         const answers = [...text.matchAll(/"([^"]+)"="([^"]*)"/g)].map((m) => ({ q: m[1], a: m[2] }));
         push({ k: "answer", t, id: c.tool_use_id, text: answers.length ? answers.map((x) => x.a).join("; ") : short(text, 300) });
@@ -309,10 +359,10 @@ function take(line) {
       const bg = text.match(/running in background with ID: (\w+)/);
       if (bg && !state.done?.[bg[1]]) state.agg.running[bg[1]] = { label: state.bgTools[c.tool_use_id] ?? "background task", at: t };
       touch(text);
-      push({ k: "result", t, id: c.tool_use_id, err: Boolean(c.is_error), image, head: lines.slice(0, HEAD).map((l) => l.slice(0, LINE)), more: Math.max(0, lines.length - HEAD) });
+      push({ k: "result", t, id: c.tool_use_id, err: Boolean(c.is_error), image, ...(pics.length ? { pics } : {}), head: lines.slice(0, HEAD).map((l) => l.slice(0, LINE)), more: Math.max(0, lines.length - HEAD) });
       continue;
     }
-    if (c.type === "image") { if (!imageMessage()) push({ k: "user", t, text: "[image]" }); continue; }
+    if (c.type === "image") continue; // drawn on this entry's message, below
     if (c.type !== "text" || !c.text) continue;
     let text = c.text.replace(REMINDER, "").trim();
     if (!text) continue;
@@ -347,6 +397,12 @@ function take(line) {
     touch(text);
     if (state.lastQuestion) decide(t, state.lastQuestion.text, short(text, 160));
     state.lastQuestion = null;
+  }
+  if (pasted.length) {
+    // A tool's image can sit beside its tool_result block rather than inside it.
+    const own = items.slice(before).findLast((x) => x.k === "user" || x.k === "result");
+    if (own) Object.assign(own, { pics: [...(own.pics ?? []), ...pasted].slice(0, 8), inlined: true, ...(own.k === "result" ? { image: true } : {}) });
+    else push({ k: "user", t, text: "[image]", pics: pasted, inlined: true });
   }
 }
 
@@ -397,16 +453,20 @@ const items = [];
 let patched = false; // a row sent in an earlier run changed: answer with the whole tail
 const fd = openSync(path, "r");
 try {
+  let chunk = CHUNK;
   while (state.offset < size) {
-    const len = Math.min(CHUNK, size - state.offset);
+    const len = Math.min(chunk, size - state.offset);
     const buf = Buffer.alloc(len);
     readSync(fd, buf, 0, len, state.offset);
     const end = buf.lastIndexOf(0x0a);
+    // One line longer than the chunk (a big image) is read whole on a wider pass, not skipped forever.
+    if (end < 0 && len === chunk && chunk < 16 * CHUNK) { chunk *= 2; continue; }
     if (end < 0) break; // a line still being written
     for (const line of buf.subarray(0, end).toString("utf8").split("\n")) if (line.trim()) take(line);
     state.offset += end + 1;
   }
 } finally { closeSync(fd); }
+if (imagesWritten) try { pruneImages(); } catch { /* a missing or busy file: next run */ }
 
 // ---- keep and answer ----
 state.items = state.items.concat(items).slice(-KEEP);
@@ -418,7 +478,7 @@ console.log(JSON.stringify({
   items: full || reset || patched ? state.items : items,
   replaced: full || reset || patched,
   agg: state.agg,
-  waiting: { question: state.lastQuestion, ask: state.pendingAsk },
+  waiting: { question: state.lastQuestion, ask: state.pendingAsk, calls: Object.values(state.calls ?? {}) },
   skill: state.skill ?? null,
   cost: state.cost ?? null, mode: state.mode ?? null, cc: state.cc ?? null, cwd: state.cwd ?? null,
 }));

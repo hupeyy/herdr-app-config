@@ -14,6 +14,7 @@ import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea, TextView } from 
 import { exec, appHome, home, readTextFile, theme, props, panes, terminals, focused, spaces, shared, setShared, run, watchFolder, checking } from "herdr";
 import { platform } from "process";
 import { NAMES } from "./pokemon-names.js"; // a copy: mods cannot import each other
+import { fitPic, picOf, PIC_PAD } from "./pics.js";
 
 const DRAFTS = "reader.drafts"; // { terminal: text } unsent text, kept across a mod reload
 const SETTLED = "reader.settled"; // { reader pane: ms } panes that had their first zoom and focus
@@ -210,10 +211,35 @@ function readPrompt(lines, full = lines) {
   const question = qi >= 0 ? above[qi] : above[above.length - 1] ?? "";
   const context = (qi >= 0 ? above.slice(0, qi) : above.slice(0, -1)).slice(-3);
   return {
-    question, context, options,
+    question, context, options, ...readRequest(lines, start),
     cursor: Math.max(0, options.findIndex((o) => o.current)),
     esc: /esc to (cancel|exit|go back)/i.test(footer), tab: /tab to (amend|edit)/i.test(footer),
   };
+}
+
+// What a permission prompt asks to run, whole: { tool, request } with the prompt's title ("Bash
+// command", "Tool use") and every line of the command or MCP call, however many screen lines it
+// wraps over. The prompt opens with a solid rule; a Bash prompt puts the command between two
+// dotted rules under its description. File prompts (a diff) and plans give no request.
+function readRequest(lines, start) {
+  let q = start - 1;
+  while (q >= 0 && !/\?\s*$/.test(lines[q])) q--;
+  if (q < 0 || start - q > 3) return { tool: null, request: [] };
+  let top = q - 1;
+  while (top >= 0 && !/^\s*\u2500{10,}\s*$/.test(lines[top])) top--;
+  const body = lines.slice(top + 1, q);
+  const title = top >= 0 ? (body.shift() ?? "").trim() : null;
+  if (/file|edit|create|write|plan/i.test(title ?? "") || /^\s*(Do you want to (overwrite|create|make this edit)|Claude has written up a plan)/i.test(lines[q])) return { tool: title, request: [] };
+  const dotted = (l) => /^\s*[\u2504\u2508\u254c\u254d]{4,}\s*$/.test(l);
+  const dots = body.map((l, i) => (dotted(l) ? i : -1)).filter((i) => i >= 0);
+  if (top < 0 && dots.length < 2) return { tool: null, request: [] }; // the prompt's top scrolled away: no telling where it starts
+  let req = dots.length >= 2 ? body.slice(dots.at(-2) + 1, dots.at(-1)) : body.filter((l) => !dotted(l) && !/^\s*Tip:/.test(l));
+  req = req.map((l) => l.replace(/^\s*\u2502/, "").replace(/\s+$/, ""));
+  const indent = Math.min(...req.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  req = req.map((l) => l.slice(Number.isFinite(indent) ? indent : 0));
+  while (req.length && !req[0].trim()) req.shift();
+  while (req.length && !req.at(-1).trim()) req.pop();
+  return { tool: title || null, request: req };
 }
 
 // A prompt whose options carry no numbers, only the cursor ("   No, exit" / " ❯ Yes, I trust
@@ -554,6 +580,36 @@ export default class Reader extends View {
       if (this.sticks() && before !== this.screen.join("\n")) this.toBottom = true;
       this.refresh(cx);
     } else if (this.screen) { this.screen = null; this.plan = null; this.dockBottomed = false; this.refresh(cx); }
+  }
+
+  // What a permission prompt asks to run: { tool, label, text }. The transcript's started call
+  // holds the whole command or MCP input; the one the screen shows wins when several wait. With
+  // no such call, the request as the screen draws it.
+  permissionRequest(prompt) {
+    const flat = (x) => String(x ?? "").replace(/[\s\u2502]+/g, "");
+    const screen = flat(prompt.request?.join("\n") || this.screen?.join("\n"));
+    const calls = (this.waiting.calls ?? []).filter((c) => c.detail);
+    const call = calls.findLast((c) => screen.includes(flat(c.detail).slice(0, 60)) || screen.includes(c.name.split("__").pop()))
+      ?? (calls.length === 1 ? calls[0] : null);
+    const mcp = (n) => n.match(/^mcp__(.+?)__(.+)$/);
+    if (call) {
+      const m = mcp(call.name);
+      return { tool: m ? `${m[1]} · ${m[2]}` : call.name, label: m ? "" : call.label, text: call.detail };
+    }
+    if (!prompt.request?.length) return null;
+    return { tool: prompt.tool ?? "Request", label: "", text: prompt.request.join("\n") };
+  }
+
+  // The request in full: tool name, its description, every line in monospace, wrapped, with Copy.
+  requestBlock(t, r) {
+    const lines = r.text.split("\n");
+    return v_flex().id("perm-req").flex_none().gap(6).p(8).rounded(6).bg(t.chrome).border_1().border_color(t.border)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().px(6).rounded(4).bg(t.raised).text_size(11.5).font_weight(700).text_color(t.ansi6).child(r.tool))
+        .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(r.label ?? ""))
+        .child(this.copyBtn(t, "perm-req-copy", r.text, "Copy")))
+      .child(v_flex().w_full().min_w(0).font_family("Cascadia Mono").text_size(12).text_color(t.ansi3)
+        .children(lines.map((l, j) => div().id(`prq-${j}`).w_full().min_w(0).child(l.replace(/^ +/, (m) => "\u00a0".repeat(m.length)) || "\u00a0"))));
   }
 
   // A press on a row of the prompt the terminal shows: the cursor moves to that row, then Enter.
@@ -1178,8 +1234,8 @@ export default class Reader extends View {
     return v_flex().px(10).py(6).gap(4).bg(t.chrome).rounded_b(6).text_size(11)
       .when(Boolean(cmd), (el) => el
         .child(h_flex().justify_between().items_center()
-          .child(div().text_size(10.5).text_color(t.dim).child(lines.length > 1 ? `Command · ${lines.length} lines` : "Command"))
-          .child(this.copyBtn(t, `${id}-cmd2`, cmd, "Copy command")))
+          .child(div().text_size(10.5).text_color(t.dim).child(`${it.input ? "Input" : "Command"}${lines.length > 1 ? ` · ${lines.length} lines` : ""}`))
+          .child(this.copyBtn(t, `${id}-cmd2`, cmd, it.input ? "Copy input" : "Copy command")))
         .child(div().text_color(t.ansi3).child(TextView.markdown(`${id}-cmdtext`, fence(shown)).selectable(true)))
         .when(lines.length > CMD_LINES, (x) => x.child(div().id(`${id}-cmdmore`).text_size(11.5).text_color(t.accent).cursor_pointer()
           .on_click((_e, cx) => { all ? this.open.delete(`${id}-cmdall`) : this.open.add(`${id}-cmdall`); this.refresh(cx); })
@@ -1187,6 +1243,21 @@ export default class Reader extends View {
       .child(div().text_color(r.err ? t.blocked : t.muted)
         .child(TextView.markdown(`${id}-out`, fence(declined ? "You declined this." : r.head.join("\n") || " ")).selectable(true)))
       .when(r.more > 0 && !declined, (x) => x.child(div().text_color(t.dim).child(`+${r.more} more lines`)));
+  }
+
+  // Images in a message or a tool result, framed as Claude Code draws them. Each picture gets its
+  // fitted size up front: the list measures the row before the picture loads, and an unsized image
+  // paints at full size over the rows below. A click opens the file full size in the system viewer.
+  thumbs(t, id, pics) {
+    const rel = (p) => (p.startsWith(`${appHome()}/`) ? p.slice(appHome().length + 1) : p);
+    const abs = (p) => (/^(\/|[A-Za-z]:[\\/])/.test(p) ? p : `${appHome()}/${p}`);
+    return h_flex().flex_wrap().gap(8).children(pics.slice(0, 4).map(picOf).map((pic, k) => {
+      const size = fitPic(pic);
+      return div().id(`${id}-img${k}`).flex_none().p(PIC_PAD).rounded(6).border_1().border_color(t.input).bg(t.background).overflow_hidden()
+        .cursor_pointer().hover((s) => s.border_color(t.accent)).tooltip("Open full size")
+        .on_click((_e, cx) => this.openPage(`file://${abs(pic.p).replace(/\\/g, "/").replace(/^(?=[A-Za-z]:)/, "/")}`, cx))
+        .child(div().w(size.w).h(size.h).overflow_hidden().rounded(4).child(image(rel(pic.p)).w(size.w).h(size.h)));
+    }));
   }
 
   // ---- items ----
@@ -1207,8 +1278,7 @@ export default class Reader extends View {
       const pics = (it.pics ?? [...it.text.matchAll(/(?:[A-Za-z]:[\\/]|(?<![\w.:/])\/)[^\s"'<>|]+?\.(?:png|jpe?g|gif|webp)\b/gi)].map((m) => m[0])).slice(0, 4);
       return v_flex().id(id).gap(3).px(14).py(9).bg(t.surface).border_b(1).border_color(t.border)
         .child(h_flex().gap(8).text_size(11).text_color(t.dim).child(div().text_color(t.foreground).font_weight(700).child("You")).child(clock(it.t)))
-        .when(pics.length > 0, (el) => el.child(h_flex().flex_wrap().gap(6)
-          .children(pics.map((p, k) => image(p.startsWith(`${appHome()}/`) ? p.slice(appHome().length + 1) : p).id(`${id}-img${k}`).max_w(220).max_h(160).rounded(6).border_1().border_color(t.border)))))
+        .when(pics.length > 0, (el) => el.child(this.thumbs(t, id, pics)))
         .child(this.selectable(id, it.text.length > 1200 && !this.open.has(`${id}-all`) ? `${it.text.slice(0, 1200)}…` : it.text))
         .when(it.text.length > 1200 && !this.open.has(`${id}-all`), (el) => el.child(div().id(`${id}-more`).text_size(11.5).text_color(t.accent).cursor_pointer()
           .on_click((_e, cx) => { this.open.add(`${id}-all`); this.refresh(cx); }).child("Show all")))
@@ -1245,6 +1315,7 @@ export default class Reader extends View {
           .when(Boolean(r?.image), (el) => el.child(div().flex_none().text_color(t.dim).child("image")))
           .when(Boolean(it.detail), (el) => el.child(this.copyBtn(t, `${id}-cmd`, it.detail)))
           .child(mark))
+        .when(Boolean(r?.pics?.length), (el) => el.child(div().pt(6).pl(8).child(this.thumbs(t, `${id}-r`, r.pics))))
         .when(Boolean(isOpen && r), (el) => el.child(this.toolBody(t, it, r, id)));
     }
     if (it.k === "ask") {
@@ -1441,6 +1512,9 @@ export default class Reader extends View {
         const showScreen = this.open.has("dock-screen");
         const plan = this.plan;
         const question = div().flex_none().text_size(13).font_weight(600).text_color(t.foreground).child(prompt.question);
+        const request = plan || prompt.ask || this.waiting.ask ? null : this.permissionRequest(prompt);
+        const flat = (x) => x.replace(/[\s\u2502]+/g, "");
+        const context = request ? prompt.context.filter((l) => !flat(request.text).includes(flat(l))) : prompt.context;
         const rows = prompt.options.map((o, i) => h_flex().id(`po-${i}`).flex_none().gap(10).items_start().w_full().px(10).py(o.action || plan ? 4 : 7).rounded(7).cursor_pointer()
           .border_1().border_color(o.current ? t.accent : t.input).bg(o.checked ? t.selected : t.background).hover((st) => st.border_color(t.accent).bg(t.hover))
           .on_click((_e, cx) => choose(i, cx))
@@ -1451,7 +1525,8 @@ export default class Reader extends View {
         // A plan is long and its few answers are short: the plan scrolls, the answers stay in view.
         return frame(plan ? "Claude wrote a plan" : prompt.ask || this.waiting.ask ? "Claude asks you to choose" : "Claude needs your permission", [
           ...(plan ? [v_flex().id("plan").p(10).rounded(6).bg(t.background).border_1().border_color(t.border).child(this.selectable("plan", plan.text))] : []),
-          ...(plan || prompt.review ? [] : prompt.context).map((l, j) => div().id(`pc-${j}`).text_size(12).text_color(t.muted).child(l)),
+          ...(request ? [this.requestBlock(t, request)] : []),
+          ...(plan || prompt.review ? [] : context).map((l, j) => div().id(`pc-${j}`).text_size(12).text_color(t.muted).child(l)),
           ...(prompt.tabs?.length > 1 ? [h_flex().flex_wrap().gap(6).children(prompt.tabs.map((x, j) => div().id(`pt-${j}`).px(6).rounded(4).bg(t.raised)
             .text_size(11).text_color(x.done ? t.done : t.muted).child(`${x.done ? "\u2611" : "\u2610"} ${x.label}`)))] : []),
           ...(plan ? [] : [question]),
