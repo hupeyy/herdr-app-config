@@ -51,6 +51,14 @@ assert.equal(p.esc && p.tab, true);
 assert.equal(p.tool, "Bash command");
 assert.deepEqual(p.request, ["mkdir -p out && date > out/stamp.txt"]);
 
+// A long command wraps over 8 rows: every row is kept, and the warning under it is not.
+p = read("perm-bash-long");
+assert.equal(p.tool, "Bash command");
+assert.equal(p.request.length, 8);
+assert.equal(p.request[0], "for f in alpha bravo charlie delta echo foxtrot golf hotel");
+assert.equal(p.request.at(-1).trim(), 'alphabet, each with its own line"');
+assert.deepEqual(p.options.map((o) => o.label), ["Yes", "Yes, and switch to auto mode · auto mode handles these", "No"]);
+
 p = read("perm-edit");
 assert.equal(p.question, "Do you want to overwrite note.txt?");
 assert.equal(p.options.length, 3);
