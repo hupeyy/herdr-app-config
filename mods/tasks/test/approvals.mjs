@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { approvalSlots, approvalSummary } from "../approvals.js";
+import { approvalSlots, approvalSummary, reviewOfPage } from "../approvals.js";
 
 const pr = (reviewers, author = "hupey") => ({ author, reviewers: reviewers.map(([who, state]) => ({ who, state })) });
 const states = (p, one) => approvalSlots(p, one).map((s) => s.state).join(",");
@@ -32,3 +32,9 @@ assert.equal(sum(pr1824, true).verdict, "ready");
 // Asked again after asking for changes: still blocking, never waived.
 assert.equal(states(asked(pr([["BryanLe80", "APPROVED"], ["chasereyn", "CHANGES_REQUESTED"]]), "chasereyn"), true), "approved,changes");
 console.log("approvals: ok");
+// The PR page's Actions menu (island-highgate#116): two approvals in latestReviews make it ready.
+const page = (reviews, requested = []) => ({ ...reviewOfPage({ author: { login: "hupeyy" },
+  latestReviews: reviews.map(([login, state]) => ({ author: { login }, state })), reviewRequests: requested.map((login) => ({ login })) }) });
+assert.equal(sum(page([["chasereyn", "APPROVED"], ["BryanLe80", "APPROVED"]])).word, "2 of 2");
+assert.equal(sum(page([["chasereyn", "APPROVED"], ["BryanLe80", "APPROVED"]], ["chasereyn"])).word, "1 of 2");
+console.log("approvals page: ok");

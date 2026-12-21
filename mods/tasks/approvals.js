@@ -32,3 +32,12 @@ export function approvalSummary(slots) {
   const word = verdict === "changes" ? "changes" : `${approved} of ${needed}`;
   return { approved, needed, verdict, word };
 }
+
+// The PR page's data (latestReviews, reviewRequests) as the fields approvalSlots reads. A reviewer
+// asked again is still in reviewRequests, so their old approval no longer counts.
+export function reviewOfPage(pr) {
+  const author = pr.author?.login ?? "";
+  const reviewers = (pr.latestReviews ?? []).map((r) => ({ who: r.author?.login, state: r.state })).filter((r) => r.who);
+  const asked = new Set((pr.reviewRequests ?? []).map((r) => r.login).filter(Boolean));
+  return { author, reviewers, askedAgain: reviewers.filter((r) => asked.has(r.who)).map((r) => ({ who: r.who })) };
+}

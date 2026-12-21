@@ -5,6 +5,7 @@ import { v_flex, h_flex, Textarea, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, run, notify, home, settings, closeOverlay, props, shared, setShared } from "herdr";
 import { withMoves, snapshot, refresh, PR_CHANGED } from "./data.js";
 import { openPrMenu } from "./pr-menu.js";
+import { reviewOfPage } from "./approvals.js";
 import { fetchIssue, postComment, fetchPr, fetchDiff, diffRows, ago, branchName, agentPrompt,
   threadCode, suggestionMarkdown, threadLines, placeThreads,
   commentOnPr, replyToThread, setResolved, setViewed, deleteDraft, commentOnLine, submitReview } from "./detail-data.js";
@@ -246,7 +247,7 @@ export function prPage(view, t, cx, url) {
       .child(div().flex_1().min_w(0).text_size(20).font_semibold().text_color(t.foreground)
         .child(`${pr.title}  `).child(div().text_color(t.dim).child(`#${pr.number}`)))
       .when(pr.state === "OPEN" && Boolean(me) && pr.author?.login === me, (el) => el.child(button(t, "pr-actions", "Actions", () => openPrMenu({
-        url: pr.url, number: pr.number, repo: pr.repo, title: pr.title, draft: pr.isDraft,
+        url: pr.url, number: pr.number, repo: pr.repo, title: pr.title, draft: pr.isDraft, ...reviewOfPage(pr),
       }, view.actionsBounds), { icon: "chevron-down" }).on_mouse_down("left", (e) => { view.actionsBounds = e.bounds ?? null; })))
       .when(pr.state === "OPEN", (el) => el.child(button(t, "pr-review", drafts.length ? `Finish review (${drafts.length})` : "Review",
         () => { view.reviewOpen = view.reviewOpen === url ? null : url; }, { icon: "chevron-down" })))
