@@ -24,6 +24,10 @@ const IDLE_ROW = 1;
 // Pokémon whose only SpriteCollab sprite is a form's: its folder (shiny groups skipped).
 const FORMS = { 668: "0668/0000/0000/0002", 870: "0870/0002", 999: "0999/0001", 1008: "1008/0001" };
 
+// Deletes a sprite folder's idle files except one. Run with node, so it works on macOS and Windows.
+const CLEAN = `const fs = require("node:fs"), [dir, keep] = process.argv.slice(1);
+if (keep) for (const f of fs.readdirSync(dir)) if (f.startsWith("idle-") && f !== keep) fs.rmSync(dir + "/" + f, { force: true });`;
+
 const pad = (id) => String(id).padStart(4, "0");
 // SpriteCollab's folders are <dex>/<form>/<shiny>/<gender>: a shiny sets the third part to 0001.
 function pmdPath(id, shiny) {
@@ -108,7 +112,7 @@ async function cut(sheet, anim, row, scale, out) {
   const m = box.match(/(\d+)x(\d+)\+(-?\d+)\+(-?\d+)/);
   if (!m) throw new Error("empty sprite");
   await im([full, "-coalesce", "-crop", `${m[1]}x${m[2]}+${m[3]}+${m[4]}`, "+repage", "-set", "dispose", "Background", "-loop", "0", out]);
-  await exec("powershell", ["-NoProfile", "-Command", `Remove-Item -LiteralPath '${full}'`]).catch(() => null);
+  await exec("node", ["-e", "require('node:fs').rmSync(process.argv[1], { force: true })", full]).catch(() => null);
   return { w: Number(m[1]), h: Number(m[2]) };
 }
 
@@ -168,7 +172,6 @@ export async function loadSprite(id, since = 0, shiny = false) {
   await writeTextFile(metaFile, JSON.stringify(meta), old);
   // Older builds of this Pokémon (earlier recipes and refreshes): every idle GIF but the new one.
   const keep = meta.path.startsWith(`${rel}/`) ? meta.path.slice(rel.length + 1) : "";
-  await exec("powershell", ["-NoProfile", "-Command",
-    `Get-ChildItem -LiteralPath '${dir}' -Filter 'idle-*' | Where-Object Name -ne '${keep}' | Remove-Item -ErrorAction SilentlyContinue`]).catch(() => null);
+  await exec("node", ["-e", CLEAN, dir, keep]).catch(() => null);
   return meta;
 }
