@@ -246,7 +246,7 @@ export default class Tasks extends View {
       // A request younger than a few seconds is the click that opened this board.
       const request = shared(REQUEST);
       this.seenRequest = request?.at ?? 0;
-      // Open tickets and PRs are tabs (shared "tasks.open", so a reopened board keeps them);
+      // Open tickets and PRs are tabs (shared "tasks.open"; closing the board keeps only pinned ones);
       // this.detail is the shown one, null for the Board tab.
       this.open = (shared(OPEN) ?? []).filter((x) => x?.kind);
       this.detail = null;
@@ -342,7 +342,7 @@ export default class Tasks extends View {
     this.show(this.open.find((o) => tabId(o) === tabId(list[0])));
   }
 
-  // A pinned tab stays through workspace switches and Close all; pinned tabs sit first.
+  // A pinned tab stays through workspace switches, Close all and closing the board; pinned tabs sit first.
   togglePin(target, cx) {
     this.open = this.open.map((o) => (tabId(o) === tabId(target) ? { ...o, pinned: !o.pinned } : o));
     this.open = [...this.open.filter((o) => o.pinned), ...this.open.filter((o) => !o.pinned)];
@@ -414,7 +414,9 @@ export default class Tasks extends View {
   }
 
   async close() {
-    if (!this.rail && !this.prMenu && shared(BOARD)?.overlay === (props()?.overlay ?? null)) setShared(BOARD, null);
+    if (this.rail || this.prMenu || shared(BOARD)?.overlay !== (props()?.overlay ?? null)) return;
+    this.closeUnpinned();
+    setShared(BOARD, null);
   }
 
   openDetail(target, cx) {
