@@ -64,6 +64,14 @@ const BALL_NAMES = {
 };
 const ballLabel = (d) => BALL_NAMES[d] ?? d;
 
+// By hand: herdr's toLocaleString ignores its options.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function shortDateTime(ms) {
+  const d = new Date(ms);
+  const minutes = String(d.getMinutes()).padStart(2, "0");
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getHours() % 12 || 12}:${minutes} ${d.getHours() < 12 ? "AM" : "PM"}`;
+}
+
 export default class WorkspaceDialog extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -307,10 +315,9 @@ export default class WorkspaceDialog extends View {
     const note = state === "running" ? "Checking what SpriteCollab added…"
       : state === "failed" ? "Could not read SpriteCollab's list of changes, retrying in 5 min."
       : this.spriteRuns.length ? "" : "What each update adds shows here.";
-    const day = (ms) => new Date(ms).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     const groups = [["New sprites", "sprite", true], ["New portraits", "portrait", true], ["Revised sprites", "sprite", false], ["Revised portraits", "portrait", false]];
     const run = (r) => v_flex().gap(3)
-      .child(div().text_size(12).font_medium().text_color(t.foreground).child(day(r.refresh)))
+      .child(div().text_size(12).font_medium().text_color(t.foreground).child(shortDateTime(r.refresh)))
       .children(groups.map(([label, kind, isNew]) => [label, r.changes.filter((c) => c.kind === kind && c.isNew === isNew)])
         .filter(([, list]) => list.length)
         .map(([label, list]) => div().text_size(11.5).text_color(t.muted).child(`${label} (${list.length}): ${list.map((c) => `${dexNo(c.dex)} ${c.name}`).join(", ")}`)))
