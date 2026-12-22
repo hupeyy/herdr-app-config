@@ -39,6 +39,8 @@ const rollupStatus = (statuses) => statuses.filter((s) => s in STATUS_RANK).sort
 // The Edit dialog's Update sprites (space-new) and its progress (loadSprites).
 const SPRITE_REFRESH = "sprites.refresh";
 const SPRITE_PROGRESS = "sprites.progress";
+const SPRITE_LOG = "sprites.log"; // { since, state: "running" | "done" | "failed", at }: that run's log (logSprites)
+const SPRITE_LOG_MS = 5 * 60 * 1000; // sprite-update.mjs's time limit; a "running" older than this died
 const CLEARED = "space.cleared"; // { spaceId: { tickets: [key], prs: [url] } }: buttons cleared by hand
 const SPRITE_RETRY_MS = 5 * 60 * 1000; // after a sprite download failed on the network (loadSprites)
 const FALLBACK_SOUND = "sounds/windows-notify.mp3"; // for a Pokémon with no cry (watchCries)
@@ -892,6 +894,7 @@ export default class DevWorkspaces extends View {
     const since = shared(SPRITE_REFRESH) ?? 0;
     const inUse = [...new Set(Object.keys(this.pokemon ?? {}).map((id) => this.keyOf(id)))];
     this.publishSpriteProgress(inUse, since);
+    this.logSprites(cx, since);
     if (this.loadingSprite) return;
     // Sprites from an older recipe (pokemon-sprites.js's VERSION) are rebuilt too.
     // A load that failed on the network ({ retryAt }) is tried again after SPRITE_RETRY_MS.
@@ -905,6 +908,21 @@ export default class DevWorkspaces extends View {
       const got = await loadSprite(dexOf(n), since, isShinyKey(n)).catch(() => ({ retryAt: Date.now() + SPRITE_RETRY_MS }));
       this.sprites.set(n, got ?? { none: true, at: Date.now() });
       this.loadingSprite = false;
+      cx.notify();
+    });
+  }
+
+  // Logs what SpriteCollab added since the last Update sprites (sprite-update.mjs), for the Edit dialog.
+  // It runs here because closing the dialog would cancel it.
+  logSprites(cx, since) {
+    if (!since) return;
+    const log = shared(SPRITE_LOG);
+    if (log?.since === since && (log.state === "done" || Date.now() - log.at < (log.state === "failed" ? SPRITE_RETRY_MS : SPRITE_LOG_MS))) return;
+    const publish = (state) => setShared(SPRITE_LOG, { since, state, at: Date.now() });
+    publish("running");
+    cx.spawn(async (cx) => {
+      const r = await exec("node", [`${appHome()}/mods/space-panel/sprite-update.mjs`, String(since)], { timeout: SPRITE_LOG_MS }).catch(() => null);
+      publish(r?.code === 0 ? "done" : "failed");
       cx.notify();
     });
   }

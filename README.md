@@ -157,15 +157,17 @@ pixel art by the SpriteCollab contributors, [CC BY-NC 4.0](https://creativecommo
 each sprite's artists are listed in that repo's `tracker.json` and `credit_names.txt`), facing
 down-right, 2× nearest neighbour, cut into a GIF with [ImageMagick](https://imagemagick.org)
 (`winget install ImageMagick.ImageMagick`). An Idle without a Walk counts, and 4 Pokémon use a
-form's sprite. The 38 SpriteCollab has no sprite for take
-[Pokémon Showdown's gen5ani](https://play.pokemonshowdown.com/sprites/gen5ani/) GIF, and the 18 of
+form's sprite. The 37 SpriteCollab has no sprite for take
+[Pokémon Showdown's gen5ani](https://play.pokemonshowdown.com/sprites/gen5ani/) GIF, and the 17 of
 those that gen5ani lacks too a Black/White-style GIF made from the 2D still by
 `mods/space-panel/tools/gen5-style/gen5gen.py` (Python with Pillow and numpy). A Pokémon with no
 Idle, or a one-frame Idle (Arcanine, Rillaboom, Iron Thorns), uses its SpriteCollab Walk, so all
-987 Pokémon SpriteCollab has show SpriteCollab art. A Pokémon falls back only when SpriteCollab
+988 Pokémon SpriteCollab has show SpriteCollab art. A Pokémon falls back only when SpriteCollab
 answers 404; a network failure is retried. The Edit dialog's Pokémon picker shows SpriteCollab's
 Normal portraits (`mods/space-new/portraits.mjs` fetches all 1025 once, about 3 MB, into
-`data/pokemon-portraits`), and its Update sprites button rebuilds every card's sprite. Until a sprite is
+`data/pokemon-portraits`), and its Update sprites button rebuilds every card's sprite,
+fetches the portraits that changed, and logs what SpriteCollab added since the update before
+(`mods/space-panel/sprite-update.mjs`, kept in `data/sprite-log.json`). Until a sprite is
 built, a still menu icon from [PokeAPI/sprites](https://github.com/PokeAPI/sprites) shows. Names
 from [PokeAPI](https://pokeapi.co). Pokémon and all related names are trademarks of Nintendo,
 Creatures and GAME FREAK. This is an unofficial fan mod.

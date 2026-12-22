@@ -3,7 +3,7 @@
 // animation (or Walk, which it copies when there is no Idle), the row facing down-right, scaled 2x
 // with nearest neighbour (1x for big Pokémon), cut into a looping GIF with ImageMagick. Added
 // here: the GIF is cropped to the box its pixels fill, so it fits the card; an Idle without a
-// Walk counts, and 4 Pokémon use a form's sprite (FORMS). SpriteCollab has none for 38 (its
+// Walk counts, and 4 Pokémon use a form's sprite (FORMS). SpriteCollab has none for 37 (its
 // tracker.json): only when it answers 404 does a Pokémon fall back. Those take
 // Pokémon Showdown's gen5ani GIF, or, for the ones gen5ani lacks too (Okidogi, the Paradoxes...),
 // Showdown's still gen 5-style sprite, trimmed to its pixels. A Pokémon with no Idle, or a one-frame

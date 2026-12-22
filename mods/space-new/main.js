@@ -35,7 +35,8 @@ const SHINY_ODDS = 0.01;
 const POKEMON_ICON = (n) => `data/pokemon-icons/${n}.png`;
 // SpriteCollab Normal portraits (portraits.mjs), 40x40.
 const PORTRAIT_DIR = "data/pokemon-portraits";
-const PORTRAIT = (n) => `${PORTRAIT_DIR}/${n}.png`;
+// revised: { dex: file } for portraits redrawn since the first download (space-panel's sprite-update.mjs).
+const PORTRAIT = (n, revised) => `${PORTRAIT_DIR}/${revised[n] ?? `${n}.png`}`;
 const PORTRAIT_PX = 40;
 const POKE_SHOWN = 240;
 // A dev workspace's Poké Ball. space-panel picks one at random and draws every design's frames;
@@ -44,6 +45,9 @@ const BALL_PICK = "space.balls";
 // Update sprites: the refresh time this sets and the progress space-panel reports (its loadSprites).
 const SPRITE_REFRESH = "sprites.refresh";
 const SPRITE_PROGRESS = "sprites.progress";
+// The log of each run: space-panel sets SPRITE_LOG's state and writes the file (its logSprites).
+const SPRITE_LOG = "sprites.log";
+const SPRITE_LOG_FILE = "data/sprite-log.json";
 const BALL_VERSION = "23";
 // #2 is left out: it is the classic ball again.
 const BALLS = ["classic", ...Array.from({ length: 26 }, (_, i) => `d${String(i + 1).padStart(2, "0")}`).filter((d) => d !== "d02")];
@@ -130,11 +134,29 @@ export default class WorkspaceDialog extends View {
     this.pokeSearch = InputState.new({ placeholder: "Search by name or number" });
     this.pokeSearch.on("change", (_e, cx) => cx.notify());
     this.portraits = false;
+    this.revised = {};
+    this.spriteRuns = [];
     cx.spawn(async (cx) => {
       if (!(await readTextFile(`${appHome()}/${PORTRAIT_DIR}/ready`).catch(() => null))) {
         await exec("node", [`${appHome()}/mods/space-new/portraits.mjs`]).catch(() => null);
       }
       this.portraits = Boolean(await readTextFile(`${appHome()}/${PORTRAIT_DIR}/ready`).catch(() => null));
+      cx.notify();
+    });
+  }
+
+  // Reads the update log and the revised portraits, once per state space-panel reports.
+  loadSpriteLog(cx) {
+    const log = shared(SPRITE_LOG);
+    const key = `${log?.since}-${log?.state}`;
+    if (this.spriteLogKey === key) return;
+    this.spriteLogKey = key;
+    cx.spawn(async (cx) => {
+      const json = async (file, fallback) => {
+        try { return JSON.parse((await readTextFile(`${appHome()}/${file}`)) ?? "") ?? fallback; } catch { return fallback; }
+      };
+      this.spriteRuns = await json(SPRITE_LOG_FILE, []);
+      this.revised = await json(`${PORTRAIT_DIR}/revised.json`, {});
       cx.notify();
     });
   }
@@ -224,7 +246,7 @@ export default class WorkspaceDialog extends View {
     const shown = matches.slice(0, POKE_SHOWN);
     // A portrait at its own 40 px (scaling pixel art blurs it), else the menu icon.
     const icon = (n, height) => {
-      if (this.portraits) return image(PORTRAIT(n)).w(PORTRAIT_PX).h(PORTRAIT_PX).rounded(4);
+      if (this.portraits) return image(PORTRAIT(n, this.revised)).w(PORTRAIT_PX).h(PORTRAIT_PX).rounded(4);
       const b = iconBox(n, height);
       return image(POKEMON_ICON(n)).w(b.w).h(b.h);
     };
@@ -279,6 +301,30 @@ export default class WorkspaceDialog extends View {
       .child(div().flex_1().min_w(0).text_size(11.5).text_color(p?.failed && !running ? t.blocked : t.dim).child(status));
   }
 
+  // What each Update sprites run found in SpriteCollab, newest first.
+  spriteLog(t) {
+    const state = shared(SPRITE_LOG)?.state;
+    const note = state === "running" ? "Checking what SpriteCollab added…"
+      : state === "failed" ? "Could not read SpriteCollab's list of changes, retrying in 5 min."
+      : this.spriteRuns.length ? "" : "What each update adds shows here.";
+    const day = (ms) => new Date(ms).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const groups = [["New sprites", "sprite", true], ["New portraits", "portrait", true], ["Revised sprites", "sprite", false], ["Revised portraits", "portrait", false]];
+    const run = (r) => v_flex().gap(3)
+      .child(div().text_size(12).font_medium().text_color(t.foreground).child(day(r.refresh)))
+      .children(groups.map(([label, kind, isNew]) => [label, r.changes.filter((c) => c.kind === kind && c.isNew === isNew)])
+        .filter(([, list]) => list.length)
+        .map(([label, list]) => div().text_size(11.5).text_color(t.muted).child(`${label} (${list.length}): ${list.map((c) => `${dexNo(c.dex)} ${c.name}`).join(", ")}`)))
+      .when(!r.changes.length, (el) => el.child(div().text_size(11.5).text_color(t.dim)
+        .child(r.since ? "Nothing new since the update before." : "First check: later updates list what is new.")))
+      .when(r.portraitsFailed > 0, (el) => el.child(div().text_size(11.5).text_color(t.blocked)
+        .child(`${r.portraitsFailed} portrait${r.portraitsFailed === 1 ? "" : "s"} could not be fetched; the next update tries again.`)));
+    return v_flex().gap(6)
+      .when(Boolean(note), (el) => el.child(div().text_size(11.5).text_color(state === "failed" ? t.blocked : t.dim).child(note)))
+      .when(this.spriteRuns.length > 0, (el) => el.child(div().id("sprite-log-wheel").on_scroll_wheel((_e, cx) => cx.stop_propagation())
+        .child(div().id("sprite-log").max_h(170).overflow_y_scrollbar().rounded(7).border_1().border_color(t.border).p(8)
+          .child(v_flex().flex_none().gap(10).children(this.spriteRuns.map(run))))));
+  }
+
   // The workspace's own sources for the Tasks panels. A root nobody set follows the global switches.
   integrationsSection(t) {
     const s = this.settings;
@@ -321,8 +367,9 @@ export default class WorkspaceDialog extends View {
       .child(label);
   }
 
-  render(_cx) {
+  render(cx) {
     const t = theme();
+    if (this.pokeSearch) this.loadSpriteLog(cx);
     const fill = t[this.color] ?? MARK[this.color];
     const typed = this.name.value().trim();
     const fallback = this.mode === "edit" ? (this.space && !this.space.named ? this.space.name : "") : basename(this.folder.value().trim());
@@ -370,7 +417,7 @@ export default class WorkspaceDialog extends View {
             .child(svg(ICON(name)).size(15)))))))
         .when(Boolean(this.settings), (el) => el.child(this.section(t, "Integrations", this.integrationsSection(t))))
         .when(picks && Boolean(this.pokeSearch), (el) => el.child(this.section(t, "Pokémon", v_flex().gap(10)
-          .child(this.pokemonSection(t)).child(this.spriteUpdate(t, button)))))
+          .child(this.pokemonSection(t)).child(this.spriteUpdate(t, button)).child(this.spriteLog(t)))))
         .when(showStart, (el) => el.child(this.section(t, "Start with", v_flex().gap(8)
           .child(h_flex().gap(6).flex_wrap()
             .child(this.chip(t, "start-shell", "Shell", this.start === null, () => { this.start = null; }, svg(ICON("terminal")).size(13)))
